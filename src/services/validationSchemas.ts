@@ -136,3 +136,81 @@ export const rosterCsvRecordSchema = z.object({
 export function formatValidationError(error: z.ZodError): string {
   return error.issues[0]?.message || 'Please review the highlighted fields and try again.';
 }
+
+const optionalHttpsUrlSchema = (maxLen: number, label: string) =>
+  z
+    .string()
+    .trim()
+    .max(maxLen, `${label} must be at most ${maxLen} characters`)
+    .refine(
+      (val) =>
+        val === '' || /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?([/?].*)?$/.test(val),
+      { message: `${label} must start with https://` }
+    );
+
+export const studentProfileEditSchema = z.object({
+  displayName: z.string().trim().min(2, 'Full name is required').max(100),
+  avatarUrl: optionalHttpsUrlSchema(500, 'Avatar URL'),
+  headline: z.string().trim().max(160, 'Headline must be at most 160 characters'),
+  bio: z.string().trim().max(1000, 'Bio must be at most 1000 characters'),
+  skills: z.array(z.string().trim().min(1).max(40)).max(20, 'Maximum 20 skills allowed'),
+  careerInterests: z
+    .array(z.string().trim().min(1).max(50))
+    .max(15, 'Maximum 15 career interests allowed'),
+  seekingMentorship: z.boolean(),
+  seekingInternship: z.boolean(),
+  networkingOpen: z.boolean(),
+  currentEducation: z.string().trim().max(160, 'Education summary must be at most 160 characters'),
+  linkedinUrl: optionalHttpsUrlSchema(300, 'LinkedIn URL'),
+  githubUrl: optionalHttpsUrlSchema(300, 'GitHub URL'),
+});
+
+export const alumniProfileEditSchema = z.object({
+  displayName: z.string().trim().min(2, 'Full name is required').max(100),
+  avatarUrl: optionalHttpsUrlSchema(500, 'Avatar URL'),
+  headline: z.string().trim().max(160, 'Headline must be at most 160 characters'),
+  bio: z.string().trim().max(1000, 'Bio must be at most 1000 characters'),
+  currentRole: z.string().trim().max(120, 'Job title must be at most 120 characters'),
+  company: z.string().trim().max(120, 'Company must be at most 120 characters'),
+  industry: z.string().trim().max(100, 'Industry must be at most 100 characters'),
+  location: z.string().trim().max(120, 'Location must be at most 120 characters'),
+  country: z.string().trim().max(80, 'Country must be at most 80 characters'),
+  experienceSummary: z
+    .string()
+    .trim()
+    .max(500, 'Experience summary must be at most 500 characters'),
+  skills: z.array(z.string().trim().min(1).max(40)).max(20, 'Maximum 20 skills allowed'),
+  isMentor: z.boolean(),
+  mentorTopics: z.array(z.string().trim().min(1).max(60)).max(15, 'Maximum 15 mentor topics'),
+  openToInternships: z.boolean(),
+  contactPermitted: z.boolean(),
+  linkedinUrl: optionalHttpsUrlSchema(300, 'LinkedIn URL'),
+});
+
+export const alumniPrivateContactSchema = z.object({
+  personalEmail: z
+    .string()
+    .trim()
+    .max(160)
+    .refine((val) => val === '' || z.string().email().safeParse(val).success, {
+      message: 'Please enter a valid contact email address',
+    }),
+  phone: z.string().trim().max(30, 'Phone number must be at most 30 characters'),
+  linkedinUrl: optionalHttpsUrlSchema(300, 'LinkedIn URL'),
+});
+
+export const sendConnectionRequestSchema = z.object({
+  receiverUid: z.string().trim().min(4).max(128),
+  message: z.string().trim().max(500, 'Introduction note must be at most 500 characters').default(''),
+});
+
+export const submitMentorshipRequestSchema = z.object({
+  mentorUid: z.string().trim().min(4).max(128),
+  topic: z.string().trim().min(2, 'Please specify a mentorship topic').max(120),
+  preferredFormat: z.enum(['1:1 Video', 'Career Review', 'Mock Interview', 'Async Q&A']),
+  message: z
+    .string()
+    .trim()
+    .min(5, 'Please include a brief mentorship note (at least 5 characters)')
+    .max(600, 'Mentorship message must be at most 600 characters'),
+});

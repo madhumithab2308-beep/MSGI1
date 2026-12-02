@@ -39,9 +39,13 @@ export interface StudentProfileDocument {
   careerInterests: string[];
   seekingMentorship: boolean;
   seekingInternship: boolean;
+  networkingOpen?: boolean;
+  currentEducation?: string;
   avatarUrl: string;
   linkedinUrl?: string;
   githubUrl?: string;
+  profileActive?: boolean;
+  archivedReason?: string;
   updatedAt?: unknown;
 }
 
@@ -63,9 +67,13 @@ export interface AlumniProfileDocument {
   skills: string[];
   isMentor: boolean;
   mentorTopics: string[];
+  openToInternships?: boolean;
+  experienceSummary?: string;
   contactPermitted: boolean;
   avatarUrl: string;
   linkedinUrl?: string;
+  profileActive?: boolean;
+  archivedReason?: string;
   updatedAt?: unknown;
 }
 
@@ -163,6 +171,17 @@ export interface PortalIdentity {
   isMentor: boolean;
   mentorTopics: string[];
   contactPermitted: boolean;
+  openToInternships?: boolean;
+  experienceSummary?: string;
+  seekingMentorship?: boolean;
+  seekingInternship?: boolean;
+  networkingOpen?: boolean;
+  currentEducation?: string;
+  careerInterests?: string[];
+  industry?: string;
+  country?: string;
+  linkedinUrl?: string;
+  githubUrl?: string;
   isDevelopmentSession: boolean;
 }
 

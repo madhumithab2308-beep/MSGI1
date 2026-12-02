@@ -23,6 +23,7 @@ export const FIREBASE_COLLECTIONS = {
   departments: 'departments',
   batches: 'batches',
   connections: 'connections',
+  connectionRequests: 'connectionRequests',
   mentorshipRequests: 'mentorshipRequests',
   conversations: 'conversations',
   messages: 'messages',

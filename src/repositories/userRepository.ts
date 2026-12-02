@@ -68,6 +68,15 @@ export function mapDocumentsToPortalIdentity(params: {
       isMentor: false,
       mentorTopics: [],
       contactPermitted: false,
+      seekingMentorship: Boolean(studentProfile.seekingMentorship),
+      seekingInternship: Boolean(studentProfile.seekingInternship),
+      networkingOpen: studentProfile.networkingOpen !== false,
+      currentEducation:
+        studentProfile.currentEducation ||
+        `Year ${studentProfile.currentAcademicYear} ${effectiveDept}`,
+      careerInterests: studentProfile.careerInterests ?? [],
+      linkedinUrl: studentProfile.linkedinUrl || '',
+      githubUrl: studentProfile.githubUrl || '',
       isDevelopmentSession: false,
     };
   }
@@ -100,12 +109,17 @@ export function mapDocumentsToPortalIdentity(params: {
       alumniProfile?.company ||
       (effectiveRole === 'admin' ? 'MSGI Administration' : 'MSGI Alumni Network'),
     location: alumniProfile?.location || 'Chennai, India',
+    country: alumniProfile?.country || 'India',
+    industry: alumniProfile?.industry || '',
     avatar: sanitizeAvatarUrl(userDoc.avatarUrl || alumniProfile?.avatarUrl, userDoc.displayName),
     bio: alumniProfile?.bio || '',
     skills: alumniProfile?.skills ?? [],
     isMentor: alumniProfile?.isMentor ?? false,
     mentorTopics: alumniProfile?.mentorTopics ?? [],
     contactPermitted: alumniProfile?.contactPermitted ?? false,
+    openToInternships: Boolean(alumniProfile?.openToInternships),
+    experienceSummary: alumniProfile?.experienceSummary || '',
+    linkedinUrl: alumniProfile?.linkedinUrl || '',
     isDevelopmentSession: false,
   };
 }
