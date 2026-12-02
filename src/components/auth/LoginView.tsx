@@ -56,7 +56,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
   // Step 2: College alumni identity verification state
   const [alumniChallenge, setAlumniChallenge] = useState<AlumniVerificationChallenge | null>(null);
   const [studentEmail, setStudentEmail] = useState('');
-  const [graduationYear, setGraduationYear] = useState('');
+  const [studentBatch, setStudentBatch] = useState('');
   const [department, setDepartment] = useState('');
   const [alumniOtpCode, setAlumniOtpCode] = useState('');
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(0);
@@ -116,7 +116,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
         setPassword('');
         setAlumniChallenge(result.challenge);
         setStudentEmail('');
-        setGraduationYear('');
+        setStudentBatch('');
         setDepartment('');
         setAlumniOtpCode('');
         setShowDemoRecordHint(false);
@@ -143,7 +143,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
       await new Promise((resolve) => setTimeout(resolve, 300));
       const res = await completeSecondVerification(alumniChallenge, {
         studentEmail,
-        graduationYear,
+        studentBatch,
         department,
         otpCode: alumniOtpCode,
       });
@@ -499,29 +499,28 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                   </div>
                 </div>
 
-                {/* Batch Year & Department */}
+                {/* Student Batch & Department */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label
-                      htmlFor="verify-year"
+                      htmlFor="verify-batch"
                       className="block text-xs font-bold text-slate-700 mb-1.5"
                     >
-                      Graduation Year
+                      Student Batch
                     </label>
                     <div className="relative">
                       <GraduationCap className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        id="verify-year"
+                        id="verify-batch"
                         type="text"
-                        inputMode="numeric"
-                        maxLength={4}
+                        maxLength={11}
                         required
-                        value={graduationYear}
+                        value={studentBatch}
                         onChange={(e) => {
-                          setGraduationYear(e.target.value.replace(/\D/g, ''));
+                          setStudentBatch(e.target.value.replace(/[^0-9\s-]/g, ''));
                           if (error) setError('');
                         }}
-                        placeholder="e.g. 2019"
+                        placeholder="e.g. 2020-2024"
                         className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
                       />
                     </div>
@@ -611,8 +610,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                     </button>
                     {showDemoRecordHint && (
                       <div className="mt-1.5 p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                        Student Email: <code className="font-bold">madhu.mitha@alumni.msgi.edu</code> &bull; Year:{' '}
-                        <code className="font-bold">2019</code> &bull; Dept:{' '}
+                        Student Email: <code className="font-bold">madhu.mitha@alumni.msgi.edu</code> &bull; Batch:{' '}
+                        <code className="font-bold">2015-2019</code> &bull; Dept:{' '}
                         <code className="font-bold">ECE</code>
                       </div>
                     )}

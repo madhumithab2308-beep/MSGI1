@@ -463,14 +463,14 @@ export function refreshAlumniChallengeOtp(
 /**
  * Step 2 Verification: Confirms the user genuinely belongs to MSGI by verifying:
  * 1) MSGI Student Email Address (exact match against alumni record)
- * 2) Graduation Batch Year & Department
+ * 2) Student Batch (4-year period, e.g. 2015-2019) & Department
  * 3) 6-digit Institutional Verification OTP sent to their @alumni.msgi.edu email
  */
 export async function completeSecondVerification(
   challenge: AlumniVerificationChallenge,
   params: {
     studentEmail: string;
-    graduationYear: string;
+    studentBatch: string;
     department: string;
     otpCode: string;
   }
@@ -487,24 +487,34 @@ export async function completeSecondVerification(
   }
 
   const cleanEmail = params.studentEmail.trim().toLowerCase();
-  const cleanYear = params.graduationYear.trim();
+  const cleanBatch = params.studentBatch.trim();
   const cleanDept = params.department.trim();
   const cleanOtp = params.otpCode.trim();
 
-  if (!cleanEmail || !cleanYear || !cleanDept || !cleanOtp) {
+  if (!cleanEmail || !cleanBatch || !cleanDept || !cleanOtp) {
     return {
       ok: false,
       updatedChallenge: challenge,
       errorCode: 'INVALID_INPUT',
       errorMessage:
-        'Please enter your MSGI student email address, graduation year, department, and 6-digit verification code.',
+        'Please enter your MSGI student email address, student batch, department, and 6-digit verification code.',
+    };
+  }
+
+  const batchRange = parseFourYearBatch(cleanBatch);
+  if (!batchRange) {
+    return {
+      ok: false,
+      updatedChallenge: challenge,
+      errorCode: 'INVALID_INPUT',
+      errorMessage: 'Please enter your student batch as a 4-year period (e.g. 2020-2024).',
     };
   }
 
   const recordMatch = verifyCollegeRecord(
     challenge.user,
     cleanEmail,
-    cleanYear,
+    batchRange.endYear,
     cleanDept
   );
 
@@ -512,7 +522,7 @@ export async function completeSecondVerification(
     return handleStep2Failure(
       challenge,
       'ALUMNI_RECORD_MISMATCH',
-      'College alumni record mismatch. Student email address, graduation year, or department does not match official MSGI records.'
+      'College alumni record mismatch. Student email address, student batch, or department does not match official MSGI records.'
     );
   }
 
@@ -570,14 +580,24 @@ export async function completeSecondVerification(
   };
 }
 
+function parseFourYearBatch(batch: string): { startYear: number; endYear: number } | null {
+  const match = batch.match(/^(\d{4})\s*[-–]\s*(\d{4})$/);
+  if (!match) return null;
+  const startYear = Number(match[1]);
+  const endYear = Number(match[2]);
+  if (!Number.isInteger(startYear) || !Number.isInteger(endYear) || endYear - startYear !== 4) {
+    return null;
+  }
+  return { startYear, endYear };
+}
+
 function verifyCollegeRecord(
   user: AuthorizedUser,
   studentEmail: string,
-  graduationYear: string,
+  batchEndYear: number,
   department: string
 ): boolean {
-  const parsedYear = Number(graduationYear);
-  if (!Number.isInteger(parsedYear) || parsedYear !== user.batch) {
+  if (!Number.isInteger(batchEndYear) || batchEndYear !== user.batch) {
     return false;
   }
   if (department.toLowerCase() !== user.deptShort.toLowerCase()) {
