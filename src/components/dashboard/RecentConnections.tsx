@@ -1,17 +1,16 @@
-﻿import React from 'react';
+import React from 'react';
 import {
   Users,
   MapPin,
   Briefcase,
-  Check,
   Clock,
   UserPlus,
   MessageSquare,
   Sparkles,
-  GraduationCap,
 } from 'lucide-react';
 import { AlumniProfile } from '../../types';
 import { NavTab } from '../layout/Sidebar';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
 interface RecentConnectionsProps {
   alumni: AlumniProfile[];
@@ -77,7 +76,7 @@ export const RecentConnections: React.FC<RecentConnectionsProps> = ({
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="relative">
                     <img
-                      src={person.avatar}
+                      src={sanitizeAvatarUrl(person.avatar, person.name)}
                       alt={person.name}
                       className="w-14 h-14 rounded-2xl object-cover border-2 border-white shadow-md group-hover:scale-105 transition-transform"
                     />

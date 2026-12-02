@@ -1,21 +1,30 @@
 import React from 'react';
-import { Sparkles, UserPlus, Check, Clock, Compass, ShieldCheck } from 'lucide-react';
+import { Sparkles, UserPlus, Clock } from 'lucide-react';
 import { AlumniProfile } from '../../types';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
 interface RecommendedConnectionsProps {
   alumni: AlumniProfile[];
+  currentUserId: string;
+  currentUserName: string;
+  currentUserDeptShort: string;
+  currentUserBatch: number;
   onToggleConnect: (id: string) => void;
   onOpenMessage: (alumni: AlumniProfile) => void;
 }
 
 export const RecommendedConnections: React.FC<RecommendedConnectionsProps> = ({
   alumni,
+  currentUserId,
+  currentUserName,
+  currentUserDeptShort,
+  currentUserBatch,
   onToggleConnect,
   onOpenMessage,
 }) => {
-  // Select recommended alumni with high match scores
+  // Select recommended alumni with high match scores (excluding active user)
   const recommendations = alumni
-    .filter((a) => a.matchScore && a.matchScore >= 85)
+    .filter((a) => a.id !== currentUserId && a.matchScore && a.matchScore >= 85)
     .slice(0, 4);
 
   return (
@@ -31,7 +40,8 @@ export const RecommendedConnections: React.FC<RecommendedConnectionsProps> = ({
               Recommended Connections
             </h3>
             <p className="text-xs text-slate-500">
-              Suggested for Madhu Mitha based on ECE batch '19 and cloud product engineering
+              Suggested for {currentUserName} based on {currentUserDeptShort} batch &apos;
+              {String(currentUserBatch).slice(-2)}
             </p>
           </div>
         </div>
@@ -54,7 +64,7 @@ export const RecommendedConnections: React.FC<RecommendedConnectionsProps> = ({
             >
               <div className="flex items-start gap-3">
                 <img
-                  src={item.avatar}
+                  src={sanitizeAvatarUrl(item.avatar, item.name)}
                   alt={item.name}
                   className="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0 group-hover:scale-105 transition-transform"
                 />

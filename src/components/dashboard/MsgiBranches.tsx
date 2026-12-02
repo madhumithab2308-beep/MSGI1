@@ -20,6 +20,11 @@ import {
 } from 'lucide-react';
 import { AlumniProfile, MsgiBranchCode } from '../../types';
 import { MSGI_BRANCHES } from '../../data/msgiBranches';
+import {
+  sanitizeAvatarUrl,
+  sanitizeHttpsUrl,
+  sanitizeMailtoEmail,
+} from '../../utils/urlSanitizer';
 
 interface MsgiBranchesProps {
   alumni: AlumniProfile[];
@@ -357,7 +362,7 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
                   <div className="flex items-start gap-3.5">
                     <div className="relative shrink-0">
                       <img
-                        src={person.avatar}
+                        src={sanitizeAvatarUrl(person.avatar, person.name)}
                         alt={person.name}
                         className="w-14 h-14 rounded-2xl object-cover border-2 border-slate-100 shadow-xs"
                       />
@@ -409,9 +414,9 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
                       <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">
                         Permitted Contact Details
                       </div>
-                      {person.email && (
+                      {sanitizeMailtoEmail(person.email) && (
                         <a
-                          href={`mailto:${person.email}`}
+                          href={`mailto:${sanitizeMailtoEmail(person.email)}`}
                           className="flex items-center gap-1.5 text-slate-700 hover:text-[#164B91] truncate"
                         >
                           <Mail className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
@@ -424,11 +429,11 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
                           <span>{person.phone}</span>
                         </div>
                       )}
-                      {person.linkedinUrl && (
+                      {sanitizeHttpsUrl(person.linkedinUrl) && (
                         <a
-                          href={person.linkedinUrl}
+                          href={sanitizeHttpsUrl(person.linkedinUrl)}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="flex items-center gap-1.5 text-[#164B91] hover:underline truncate"
                         >
                           <ExternalLink className="w-3.5 h-3.5 shrink-0" />

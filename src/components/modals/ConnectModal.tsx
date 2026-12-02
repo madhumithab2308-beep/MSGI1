@@ -1,5 +1,5 @@
-﻿import React, { useState } from 'react';
-import { X, UserPlus, Search, Sparkles, Send, CheckCircle2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { X, UserPlus, Send } from 'lucide-react';
 import { AlumniProfile } from '../../types';
 
 interface ConnectModalProps {

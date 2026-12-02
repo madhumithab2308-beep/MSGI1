@@ -1,4 +1,33 @@
-﻿export type ConnectionStatus = 'none' | 'pending' | 'connected';
+export type NavTab =
+  | 'dashboard'
+  | 'branches'
+  | 'directory'
+  | 'map'
+  | 'mentorship'
+  | 'careers'
+  | 'internships'
+  | 'events'
+  | 'messages'
+  | 'notifications'
+  | 'profile'
+  | 'settings'
+  | 'admin';
+
+export type ConnectionStatus = 'none' | 'pending' | 'connected';
+
+export type UserRole = 'student' | 'alumni' | 'admin';
+
+export type VerificationStatus = 'pending' | 'verified' | 'rejected';
+
+export interface NotificationItem {
+  id: string;
+  title: string;
+  message?: string;
+  time: string;
+  unread: boolean;
+  category: 'network' | 'job' | 'event' | 'mentor' | 'system';
+  targetTab?: NavTab;
+}
 
 export type MsgiBranchCode = 'MSEC' | 'MSSM' | 'MCW' | 'IIET' | 'NEST';
 

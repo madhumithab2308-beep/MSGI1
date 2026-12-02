@@ -1,0 +1,108 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Fail-closed token claim check: cross-service firestore.get() in Storage rules
+    // is unsupported in Firebase Storage Emulator runtime; isActive revocation is
+    // enforced via revokeRefreshTokens() + forced token expiry on deactivation.
+    function isActiveClaim() {
+      return request.auth.token.isActive == true;
+    }
+
+    function isNotDeactivated() {
+      return request.auth.token.isActive != false;
+    }
+
+    function isVerifiedMember() {
+      return isEmailVerified()
+        && isActiveClaim()
+        && request.auth.token.verificationStatus == 'verified'
+        && request.auth.token.role in ['student', 'alumni', 'admin'];
+    }
+
+    function isAdmin() {
+      return isEmailVerified()
+        && isActiveClaim()
+        && request.auth.token.role == 'admin'
+        && request.auth.token.verificationStatus == 'verified';
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function validImageFileName(fileName) {
+      return fileName.matches('^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\\.(jpg|jpeg|png|webp)$');
+    }
+
+    function validPdfFileName(fileName) {
+      return fileName.matches('^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\\.pdf$');
+    }
+
+    // Fixed slot names cap the maximum number of verification documents an applicant can upload.
+    function validVerificationDocFileName(fileName) {
+      return fileName.matches('^(id-proof|academic-proof|degree-proof)(-[1-3])?\\.(pdf|jpg|jpeg|png|webp)$');
+    }
+
+    // Profile avatars: verified active owners only, image-only, <= 5 MB, readable by verified members.
+    match /avatars/{uid}/{fileName} {
+      allow get: if isVerifiedMember();
+      allow list: if false;
+      allow write: if isOwner(uid)
+        && isVerifiedMember()
+        && validImageFileName(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if (isOwner(uid) && isVerifiedMember()) || isAdmin();
+    }
+
+    // Student & alumni resumes: verified active owners only, PDF-only, <= 10 MB, never publicly listable.
+    match /resumes/{uid}/{fileName} {
+      allow get: if (isOwner(uid) && isVerifiedMember()) || isAdmin();
+      allow list: if false;
+      allow write: if isOwner(uid)
+        && isVerifiedMember()
+        && validPdfFileName(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+      allow delete: if (isOwner(uid) && isVerifiedMember()) || isAdmin();
+    }
+
+    // Verification documents (ID cards, transcripts, degree proofs):
+    // Only email-verified, non-deactivated unverified/pending/rejected applicants may upload to bounded slots.
+    match /verification-documents/{uid}/{fileName} {
+      allow get: if (isOwner(uid) && isEmailVerified() && isNotDeactivated()) || isAdmin();
+      allow list: if false;
+      allow write: if isOwner(uid)
+        && isEmailVerified()
+        && isNotDeactivated()
+        && request.auth.token.verificationStatus != 'verified'
+        && validVerificationDocFileName(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && (
+          request.resource.contentType == 'application/pdf'
+          || request.resource.contentType.matches('image/(jpeg|png|webp)')
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

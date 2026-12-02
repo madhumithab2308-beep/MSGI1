@@ -1,0 +1,329 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function claimRole() {
+      return request.auth.token.role;
+    }
+
+    function claimVerificationStatus() {
+      return request.auth.token.verificationStatus;
+    }
+
+    function isActiveUser() {
+      return request.auth.token.isActive == true
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true;
+    }
+
+    function isNotDeactivatedApplicant() {
+      return request.auth.token.isActive != false
+        && (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true
+        );
+    }
+
+    function isVerifiedMember() {
+      return isEmailVerified()
+        && isActiveUser()
+        && claimVerificationStatus() == 'verified'
+        && claimRole() in ['student', 'alumni', 'admin'];
+    }
+
+    function isAdmin() {
+      return isEmailVerified()
+        && isActiveUser()
+        && claimRole() == 'admin'
+        && claimVerificationStatus() == 'verified'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified';
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isOptionalHttpsUrl(val, maxLen) {
+      return val is string
+        && val.size() <= maxLen
+        && (val == '' || val.matches('^https://[A-Za-z0-9.-]+(:[0-9]+)?([/?].*)?$'));
+    }
+
+    // Core account document: strictly private to active owner and admin.
+    // Created and privileged-updated exclusively by trusted Cloud Functions.
+    match /users/{uid} {
+      allow read: if isAdmin() || (isOwner(uid) && isEmailVerified() && isNotDeactivatedApplicant());
+      allow create: if false;
+      allow update: if isOwner(uid)
+        && isEmailVerified()
+        && isActiveUser()
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.verificationStatus == resource.data.verificationStatus
+        && request.resource.data.branchCode == resource.data.branchCode
+        && request.resource.data.departmentId == resource.data.departmentId
+        && request.resource.data.batchId == resource.data.batchId
+        && request.resource.data.isActive == resource.data.isActive
+        && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
+        && (
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt', 'lastLoginAt'])
+          )
+          || (
+            isVerifiedMember()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'displayName',
+              'avatarUrl',
+              'updatedAt',
+              'lastLoginAt'
+            ])
+            && request.resource.data.displayName is string
+            && request.resource.data.displayName.size() >= 2
+            && request.resource.data.displayName.size() <= 100
+            && isOptionalHttpsUrl(request.resource.data.avatarUrl, 500)
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Verified-member directory view of student profiles (NO PII / register numbers).
+    // Pending, rejected, and deactivated users cannot edit student profiles.
+    match /studentProfiles/{uid} {
+      allow read: if isAdmin()
+        || (isOwner(uid) && isVerifiedMember())
+        || (isVerifiedMember() && resource.data.profileActive == true);
+      allow create: if false;
+      allow update: if isOwner(uid)
+        && isVerifiedMember()
+        && claimRole() in ['student', 'admin']
+        && request.resource.data.uid == uid
+        && request.resource.data.branchCode == resource.data.branchCode
+        && request.resource.data.departmentId == resource.data.departmentId
+        && request.resource.data.batchId == resource.data.batchId
+        && request.resource.data.admissionYear == resource.data.admissionYear
+        && request.resource.data.expectedGraduationYear == resource.data.expectedGraduationYear
+        && request.resource.data.currentAcademicYear == resource.data.currentAcademicYear
+        && request.resource.data.get('profileActive', true) == resource.data.get('profileActive', true)
+        && !request.resource.data.keys().hasAny([
+          'registerNumber',
+          'studentEmail',
+          'personalEmail',
+          'phone',
+          'resumePath',
+          'role',
+          'verificationStatus',
+          'isActive'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName',
+          'headline',
+          'bio',
+          'skills',
+          'careerInterests',
+          'seekingMentorship',
+          'seekingInternship',
+          'avatarUrl',
+          'linkedinUrl',
+          'githubUrl',
+          'updatedAt'
+        ])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 2
+        && request.resource.data.displayName.size() <= 100
+        && request.resource.data.headline is string
+        && request.resource.data.headline.size() <= 160
+        && request.resource.data.bio is string
+        && request.resource.data.bio.size() <= 1000
+        && request.resource.data.skills is list
+        && request.resource.data.skills.size() <= 20
+        && request.resource.data.get('careerInterests', []) is list
+        && request.resource.data.get('careerInterests', []).size() <= 15
+        && request.resource.data.get('seekingMentorship', false) is bool
+        && request.resource.data.get('seekingInternship', false) is bool
+        && isOptionalHttpsUrl(request.resource.data.get('avatarUrl', ''), 500)
+        && isOptionalHttpsUrl(request.resource.data.get('linkedinUrl', ''), 300)
+        && isOptionalHttpsUrl(request.resource.data.get('githubUrl', ''), 300);
+      allow delete: if false;
+
+      // Protected academic/private student details (register number, resume path, etc.)
+      match /private/{docId} {
+        allow read: if (isOwner(uid) && isVerifiedMember()) || isAdmin();
+        allow write: if false;
+      }
+    }
+
+    // Verified-member directory view of alumni profiles (NO PII / register numbers / phones).
+    // Pending, rejected, and deactivated users cannot edit alumni profiles.
+    match /alumniProfiles/{uid} {
+      allow read: if isAdmin()
+        || (isOwner(uid) && isVerifiedMember())
+        || (isVerifiedMember() && resource.data.profileActive == true);
+      allow create: if false;
+      allow update: if isOwner(uid)
+        && isVerifiedMember()
+        && claimRole() in ['alumni', 'admin']
+        && request.resource.data.uid == uid
+        && request.resource.data.get('branchCode', '') == resource.data.get('branchCode', '')
+        && request.resource.data.get('departmentId', '') == resource.data.get('departmentId', '')
+        && request.resource.data.get('batchId', '') == resource.data.get('batchId', '')
+        && request.resource.data.get('admissionYear', 0) == resource.data.get('admissionYear', 0)
+        && request.resource.data.get('graduationYear', 0) == resource.data.get('graduationYear', 0)
+        && request.resource.data.get('profileActive', true) == resource.data.get('profileActive', true)
+        && !request.resource.data.keys().hasAny([
+          'registerNumber',
+          'personalEmail',
+          'phone',
+          'role',
+          'verificationStatus',
+          'isActive'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName',
+          'headline',
+          'bio',
+          'currentRole',
+          'company',
+          'industry',
+          'location',
+          'country',
+          'skills',
+          'isMentor',
+          'mentorTopics',
+          'contactPermitted',
+          'linkedinUrl',
+          'avatarUrl',
+          'updatedAt'
+        ])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 2
+        && request.resource.data.displayName.size() <= 100
+        && request.resource.data.get('headline', '') is string
+        && request.resource.data.get('headline', '').size() <= 160
+        && request.resource.data.bio is string
+        && request.resource.data.bio.size() <= 1000
+        && request.resource.data.get('currentRole', '') is string
+        && request.resource.data.get('currentRole', '').size() <= 120
+        && request.resource.data.get('company', '') is string
+        && request.resource.data.get('company', '').size() <= 120
+        && request.resource.data.get('industry', '') is string
+        && request.resource.data.get('industry', '').size() <= 100
+        && request.resource.data.get('location', '') is string
+        && request.resource.data.get('location', '').size() <= 120
+        && request.resource.data.get('country', '') is string
+        && request.resource.data.get('country', '').size() <= 80
+        && request.resource.data.skills is list
+        && request.resource.data.skills.size() <= 20
+        && request.resource.data.get('isMentor', false) is bool
+        && request.resource.data.get('mentorTopics', []) is list
+        && request.resource.data.get('mentorTopics', []).size() <= 15
+        && request.resource.data.get('contactPermitted', false) is bool
+        && isOptionalHttpsUrl(request.resource.data.get('avatarUrl', ''), 500)
+        && isOptionalHttpsUrl(request.resource.data.get('linkedinUrl', ''), 300);
+      allow delete: if false;
+
+      // Protected alumni subcollection:
+      // - 'academic' is strictly owner (verified)/admin.
+      // - 'contact' is readable by verified members only if parent alumniProfile.contactPermitted == true.
+      match /private/{docId} {
+        allow read: if (isOwner(uid) && isVerifiedMember())
+          || isAdmin()
+          || (
+            isVerifiedMember()
+            && docId == 'contact'
+            && get(/databases/$(database)/documents/alumniProfiles/$(uid)).data.contactPermitted == true
+            && get(/databases/$(database)/documents/alumniProfiles/$(uid)).data.profileActive != false
+          );
+        allow create, update: if isOwner(uid)
+          && isVerifiedMember()
+          && claimRole() in ['alumni', 'admin']
+          && docId == 'contact'
+          && request.resource.data.keys().hasOnly([
+            'personalEmail',
+            'phone',
+            'linkedinUrl',
+            'updatedAt'
+          ])
+          && (
+            !('personalEmail' in request.resource.data)
+            || (
+              request.resource.data.personalEmail is string
+              && request.resource.data.personalEmail.size() <= 160
+            )
+          )
+          && (
+            !('phone' in request.resource.data)
+            || (
+              request.resource.data.phone is string
+              && request.resource.data.phone.size() <= 30
+            )
+          )
+          && (
+            !('linkedinUrl' in request.resource.data)
+            || isOptionalHttpsUrl(request.resource.data.linkedinUrl, 300)
+          )
+          && (
+            !('updatedAt' in request.resource.data)
+            || request.resource.data.updatedAt is timestamp
+          );
+        allow delete: if false;
+      }
+    }
+
+    // Institutional verification queue: active/applicant owner may read own status; admin reads all; server-only writes.
+    match /verificationRequests/{uid} {
+      allow read: if isAdmin() || (isOwner(uid) && isEmailVerified() && isNotDeactivatedApplicant());
+      allow write: if false;
+    }
+
+    // Admin-managed institutional roster for automated verification.
+    match /institutionalRoster/{recordId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Server-managed concurrency & security collections (never client-readable or writable).
+    match /registerLocks/{lockId} {
+      allow read, write: if false;
+    }
+
+    match /rateLimits/{limitId} {
+      allow read, write: if false;
+    }
+
+    match /system/{docId} {
+      allow read, write: if false;
+    }
+
+    // Reference lookup metadata requires verified email and non-deactivated account; admin writes.
+    match /departments/{deptId} {
+      allow read: if isEmailVerified() && isNotDeactivatedApplicant();
+      allow write: if isAdmin();
+    }
+
+    match /batches/{batchId} {
+      allow read: if isEmailVerified() && isNotDeactivatedApplicant();
+      allow write: if isAdmin();
+    }
+
+    // Immutable audit trail: admin read-only, server write-only.
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Default-deny for all other paths until subsequent phases implement them.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

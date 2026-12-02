@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
   CalendarDays,
   MapPin,
@@ -7,9 +7,9 @@ import {
   Video,
   CheckCircle2,
   ArrowRight,
-  Sparkles,
 } from 'lucide-react';
 import { AlumniEvent } from '../../types';
+import { EmptyState } from '../common/StateViews';
 
 interface EventsViewProps {
   events: AlumniEvent[];
@@ -62,7 +62,8 @@ export const EventsView: React.FC<EventsViewProps> = ({ events, onRegisterClick 
       </div>
 
       {/* Events Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      {filteredEvents.length > 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredEvents.map((evt) => (
           <div
             key={evt.id}
@@ -165,7 +166,16 @@ export const EventsView: React.FC<EventsViewProps> = ({ events, onRegisterClick 
             </div>
           </div>
         ))}
-      </div>
+        </div>
+      ) : (
+        <EmptyState
+          icon={<CalendarDays className="w-6 h-6" />}
+          title="No events in this category"
+          description="Select another event category or view all upcoming MSGI reunions and webinars."
+          actionLabel="Show All Events"
+          onAction={() => setSelectedCategory('All')}
+        />
+      )}
     </div>
   );
 };

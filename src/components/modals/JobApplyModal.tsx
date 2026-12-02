@@ -1,24 +1,31 @@
 import React, { useState } from 'react';
-import { X, Briefcase, FileText, CheckCircle2, Building, Send, Sparkles } from 'lucide-react';
+import { X, Briefcase, FileText, Building, Send, Sparkles } from 'lucide-react';
 import { JobOpportunity } from '../../types';
+import { PortalIdentity } from '../../types/auth';
 
 interface JobApplyModalProps {
   job: JobOpportunity | null;
+  identity: PortalIdentity;
   onClose: () => void;
   onSubmitApplication: (jobId: string, note: string) => void;
 }
 
+function buildDefaultPitch(identity: PortalIdentity): string {
+  return `Hi! I am ${identity.displayName} (MSGI ${identity.deptShort} ${identity.batch}), currently ${identity.role} at ${identity.company}. My background aligns closely with this opportunity and I would welcome a referral conversation.`;
+}
+
 export const JobApplyModal: React.FC<JobApplyModalProps> = ({
   job,
+  identity,
   onClose,
   onSubmitApplication,
 }) => {
-  const [pitchNote, setPitchNote] = useState(
-    'Hi! I am Madhu Mitha (MSGI ECE 2019), currently Senior Product Engineer at Zoho. My background in distributed frontend architecture aligns closely with this opportunity. Looking forward to discussing this referral!'
-  );
+  const [pitchNote, setPitchNote] = useState(() => buildDefaultPitch(identity));
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (!job) return null;
+
+  const resumeSlug = identity.displayName.trim().replace(/\s+/g, '_') || 'Alumni';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,9 +92,9 @@ export const JobApplyModal: React.FC<JobApplyModalProps> = ({
               <FileText className="w-5 h-5 text-[#164B91]" />
               <div>
                 <p className="text-xs font-bold text-slate-800">
-                  Madhu_Mitha_MSGI_Resume.pdf
+                  {resumeSlug}_MSGI_Resume.pdf
                 </p>
-                <p className="text-[10px] text-slate-500">Verified MSGI Alumni Portfolio • 240 KB</p>
+                <p className="text-[10px] text-slate-500">MSGI Member Profile Resume</p>
               </div>
             </div>
             <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">

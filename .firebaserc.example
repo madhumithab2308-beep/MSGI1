@@ -1,0 +1,8 @@
+{
+  "projects": {
+    "default": "msgi-one-dev",
+    "dev": "msgi-one-dev",
+    "staging": "msgi-one-staging",
+    "prod": "msgi-one-prod"
+  }
+}

@@ -1,21 +1,24 @@
 import React, { useState } from 'react';
-import { X, Calendar, MapPin, CheckCircle2, Ticket, Users, Sparkles, Download } from 'lucide-react';
+import { X, CheckCircle2, Ticket, Sparkles } from 'lucide-react';
 import { AlumniEvent } from '../../types';
+import { PortalIdentity } from '../../types/auth';
 
 interface EventRegisterModalProps {
   event: AlumniEvent | null;
+  identity: PortalIdentity;
   onClose: () => void;
   onConfirmRegistration: (eventId: string, guestCount: number) => void;
 }
 
 export const EventRegisterModal: React.FC<EventRegisterModalProps> = ({
   event,
+  identity,
   onClose,
   onConfirmRegistration,
 }) => {
   const [guests, setGuests] = useState<number>(0);
   const [dietary, setDietary] = useState('Vegetarian');
-  const [isDone, setIsDone] = useState(false);
+  const [isDone, setIsDone] = useState(() => event?.isRegistered ?? false);
 
   if (!event) return null;
 
@@ -57,7 +60,7 @@ export const EventRegisterModal: React.FC<EventRegisterModalProps> = ({
             <div>
               <h4 className="text-xl font-extrabold text-slate-900">Registration Confirmed!</h4>
               <p className="text-xs text-slate-500 mt-1">
-                Your entry pass has been generated and dispatched to madhu.mitha@alumni.msgi.edu
+                Your entry pass has been generated for {identity.email}
               </p>
             </div>
 
@@ -81,7 +84,9 @@ export const EventRegisterModal: React.FC<EventRegisterModalProps> = ({
               <div className="mt-4 pt-3 border-t border-white/15 flex items-center justify-between text-xs">
                 <div>
                   <span className="text-[10px] text-blue-200 block">Attendee</span>
-                  <span className="font-bold">Madhu Mitha (ECE '19)</span>
+                  <span className="font-bold">
+                    {identity.displayName} ({identity.deptShort} &apos;{String(identity.batch).slice(-2)})
+                  </span>
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] text-blue-200 block">Guests</span>

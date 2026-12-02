@@ -1,330 +1,336 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Lock,
-  User,
-  ArrowRight,
-  ShieldCheck,
   AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Briefcase,
+  Building2,
+  CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
-  KeyRound,
-  ArrowLeft,
-  CheckCircle2,
-  MailCheck,
-  Clock,
   GraduationCap,
-  BadgeCheck,
-  RefreshCw,
+  KeyRound,
+  Lock,
   Mail,
+  ShieldCheck,
+  User,
+  UserPlus,
 } from 'lucide-react';
 import { MsgiLogo } from '../common/MsgiLogo';
+import { PasswordStrengthChecklist } from './PasswordStrengthChecklist';
+import { useAuth } from '../../context/AuthContext';
+import { MSGI_BRANCHES } from '../../data/msgiBranches';
 import {
-  AlumniVerificationChallenge,
-  AuthorizedUser,
-  AuthSession,
   MSGI_DEPARTMENTS,
-  PasswordResetChallenge,
-  completePasswordReset,
-  completeSecondVerification,
-  createPasswordResetChallenge,
-  getLockoutRemainingSeconds,
-  refreshAlumniChallengeOtp,
-  validatePasswordStrength,
-  verifyPrimaryCredentials,
+  confirmPasswordResetWithCode,
+  mapFirebaseAuthError,
+  verifyPasswordResetActionCode,
 } from '../../services/authService';
+import {
+  alumniRegistrationSchema,
+  forgotPasswordSchema,
+  formatValidationError,
+  loginSchema,
+  resetPasswordConfirmSchema,
+  studentRegistrationSchema,
+} from '../../services/validationSchemas';
+import { MsgiBranchCode } from '../../types';
+
+type AuthScreenMode =
+  | 'login'
+  | 'register-student'
+  | 'register-alumni'
+  | 'forgot-password'
+  | 'reset-password';
 
 interface LoginViewProps {
-  onLoginSuccess: (user: AuthorizedUser, session: AuthSession) => void;
-  sessionNotice?: string | null;
+  onSuccessToast?: (title: string, message: string) => void;
 }
 
-type AuthMode = 'login' | 'alumni-verify' | 'forgot-request' | 'forgot-verify';
+export const LoginView: React.FC<LoginViewProps> = ({ onSuccessToast }) => {
+  const {
+    login,
+    registerStudent,
+    registerAlumni,
+    sendPasswordReset,
+    isConfigured,
+    configError,
+    authError,
+    sessionNotice,
+    clearAuthError,
+  } = useAuth();
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNotice }) => {
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [mode, setMode] = useState<AuthScreenMode>(() => {
+    if (typeof window === 'undefined') return 'login';
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') === 'resetPassword' && params.get('oobCode')) {
+      return 'reset-password';
+    }
+    return 'login';
+  });
 
-  // Step 1: Primary credentials state
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  const [resetOobCode] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('oobCode') || '';
+  });
+  const [resetEmailLabel, setResetEmailLabel] = useState<string>('');
+
+  // Shared banner state
+  const [localError, setLocalError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Login state
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [lockoutSeconds, setLockoutSeconds] = useState<number>(() => getLockoutRemainingSeconds());
 
-  // Step 2: College alumni identity verification state
-  const [alumniChallenge, setAlumniChallenge] = useState<AlumniVerificationChallenge | null>(null);
-  const [studentEmail, setStudentEmail] = useState('');
-  const [studentBatch, setStudentBatch] = useState('');
-  const [department, setDepartment] = useState('');
-  const [alumniOtpCode, setAlumniOtpCode] = useState('');
-  const [otpSecondsLeft, setOtpSecondsLeft] = useState(0);
-  const [showDemoRecordHint, setShowDemoRecordHint] = useState(false);
+  // Shared registration fields
+  const [fullName, setFullName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [registerNumber, setRegisterNumber] = useState('');
+  const [branchCode, setBranchCode] = useState<MsgiBranchCode>('MSEC');
+  const [departmentId, setDepartmentId] = useState<string>('CSE');
+  const [admissionYear, setAdmissionYear] = useState('2021');
+  const [graduationYear, setGraduationYear] = useState('2025');
+  const [currentAcademicYear, setCurrentAcademicYear] = useState('4');
+  const [currentCompany, setCurrentCompany] = useState('');
+  const [currentJobTitle, setCurrentJobTitle] = useState('');
 
-  // Forgot password state
-  const [resetIdentifier, setResetIdentifier] = useState('');
-  const [resetChallenge, setResetChallenge] = useState<PasswordResetChallenge | null>(null);
-  const [verificationCode, setVerificationCode] = useState('');
+  // Forgot & Reset password state
+  const [forgotEmail, setForgotEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
 
-  // Tick down Step-1 brute-force lockout timer
   useEffect(() => {
-    if (lockoutSeconds <= 0) return;
-    const timer = window.setInterval(() => {
-      const remaining = getLockoutRemainingSeconds();
-      setLockoutSeconds(remaining);
-      if (remaining === 0) {
-        setError('');
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [lockoutSeconds]);
+    if (mode !== 'reset-password' || !resetOobCode || !isConfigured) return;
+    verifyPasswordResetActionCode(resetOobCode)
+      .then((email) => setResetEmailLabel(email))
+      .catch((err) => setLocalError(mapFirebaseAuthError(err)));
+  }, [mode, resetOobCode, isConfigured]);
 
-  // Tick down Step-2 OTP expiry timer
-  useEffect(() => {
-    if (mode !== 'alumni-verify' || !alumniChallenge) return;
-    const updateRemaining = () => {
-      const secs = Math.max(0, Math.ceil((alumniChallenge.otpExpiresAt - Date.now()) / 1000));
-      setOtpSecondsLeft(secs);
-    };
-    updateRemaining();
-    const timer = window.setInterval(updateRemaining, 1000);
-    return () => window.clearInterval(timer);
-  }, [mode, alumniChallenge]);
-
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
+  const switchMode = (nextMode: AuthScreenMode) => {
+    setLocalError('');
     setSuccessMsg('');
-
-    const currentLockout = getLockoutRemainingSeconds();
-    if (currentLockout > 0) {
-      setLockoutSeconds(currentLockout);
-      setError(`Too many failed sign-in attempts. Please wait ${currentLockout}s before trying again.`);
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      const result = await verifyPrimaryCredentials(username, password, rememberMe);
-
-      if (result.ok && result.challenge) {
-        setPassword('');
-        setAlumniChallenge(result.challenge);
-        setStudentEmail('');
-        setStudentBatch('');
-        setDepartment('');
-        setAlumniOtpCode('');
-        setShowDemoRecordHint(false);
-        setMode('alumni-verify');
-      } else {
-        if (result.lockoutSeconds && result.lockoutSeconds > 0) {
-          setLockoutSeconds(result.lockoutSeconds);
-        }
-        setError(result.errorMessage || 'Authentication failed. Please check your credentials.');
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleSecondVerificationSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!alumniChallenge) return;
-    setError('');
-    setSuccessMsg('');
-
-    setIsLoading(true);
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      const res = await completeSecondVerification(alumniChallenge, {
-        studentEmail,
-        studentBatch,
-        department,
-        otpCode: alumniOtpCode,
-      });
-
-      if (res.ok && res.user && res.session) {
-        onLoginSuccess(res.user, res.session);
-        return;
-      }
-
-      if (res.shouldResetToLogin) {
-        setAlumniChallenge(null);
-        setMode('login');
-        setError(res.errorMessage || 'Verification failed. Please sign in again.');
-        return;
-      }
-
-      if (res.updatedChallenge) {
-        setAlumniChallenge(res.updatedChallenge);
-      }
-      setError(res.errorMessage || 'Alumni verification failed.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleResendAlumniOtp = () => {
-    if (!alumniChallenge) return;
-    const refreshed = refreshAlumniChallengeOtp(alumniChallenge);
-    setAlumniChallenge(refreshed);
-    setAlumniOtpCode('');
-    setError('');
-    setSuccessMsg('A new 6-digit institutional verification code has been generated.');
-  };
-
-  const handleRequestReset = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSuccessMsg('');
-
-    const cleanId = resetIdentifier.trim();
-    if (!cleanId) {
-      setError('Please enter your registered alumni username or MSGI email address.');
-      return;
-    }
-
-    const res = createPasswordResetChallenge(cleanId);
-    if (!res.ok || !res.challenge) {
-      setError(res.errorMessage || 'Unable to verify alumni account.');
-      return;
-    }
-
-    setResetChallenge(res.challenge);
-    setVerificationCode('');
-    setNewPassword('');
-    setConfirmPassword('');
-    setMode('forgot-verify');
-  };
-
-  const handleCompleteReset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (!resetChallenge) return;
-
-    setIsLoading(true);
-    try {
-      const res = await completePasswordReset(
-        resetChallenge,
-        verificationCode,
-        newPassword,
-        confirmPassword
-      );
-      if (!res.ok) {
-        setError(res.errorMessage || 'Password reset failed.');
-        return;
-      }
-
-      setSuccessMsg('Password updated securely. Sign in with your new credentials.');
-      setUsername(resetChallenge.username);
-      setPassword('');
-      setResetChallenge(null);
-      setMode('login');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const switchMode = (nextMode: AuthMode) => {
-    setError('');
-    setSuccessMsg('');
-    if (nextMode === 'login') {
-      setAlumniChallenge(null);
+    clearAuthError();
+    if (nextMode === 'register-student') {
+      setAdmissionYear('2022');
+      setGraduationYear('2026');
+    } else if (nextMode === 'register-alumni') {
+      setAdmissionYear('2015');
+      setGraduationYear('2019');
     }
     setMode(nextMode);
   };
 
-  const passwordStrength = validatePasswordStrength(newPassword);
-  const isTwoStepFlow = mode === 'login' || mode === 'alumni-verify';
+  const activeError = localError || authError;
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError('');
+    setSuccessMsg('');
+    clearAuthError();
+
+    const parsed = loginSchema.safeParse({ email: loginEmail, password: loginPassword });
+    if (!parsed.success) {
+      setLocalError(formatValidationError(parsed.error));
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await login(parsed.data.email, parsed.data.password, rememberMe);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Sign-in failed.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleStudentRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError('');
+    setSuccessMsg('');
+    clearAuthError();
+
+    const parsed = studentRegistrationSchema.safeParse({
+      fullName,
+      email: regEmail,
+      password: regPassword,
+      confirmPassword: regConfirmPassword,
+      registerNumber,
+      branchCode,
+      departmentId,
+      admissionYear,
+      expectedGraduationYear: graduationYear,
+      currentAcademicYear,
+    });
+
+    if (!parsed.success) {
+      setLocalError(formatValidationError(parsed.error));
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await registerStudent(parsed.data);
+      onSuccessToast?.(
+        'Account Created',
+        'A verification email has been sent to your inbox.'
+      );
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Student registration failed.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleAlumniRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError('');
+    setSuccessMsg('');
+    clearAuthError();
+
+    const parsed = alumniRegistrationSchema.safeParse({
+      fullName,
+      email: regEmail,
+      password: regPassword,
+      confirmPassword: regConfirmPassword,
+      registerNumber,
+      branchCode,
+      departmentId,
+      admissionYear,
+      graduationYear,
+      currentCompany,
+      currentJobTitle,
+    });
+
+    if (!parsed.success) {
+      setLocalError(formatValidationError(parsed.error));
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await registerAlumni(parsed.data);
+      onSuccessToast?.(
+        'Account Created',
+        'A verification email has been sent to your inbox.'
+      );
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Alumni registration failed.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError('');
+    setSuccessMsg('');
+    clearAuthError();
+
+    const parsed = forgotPasswordSchema.safeParse({ email: forgotEmail });
+    if (!parsed.success) {
+      setLocalError(formatValidationError(parsed.error));
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await sendPasswordReset(parsed.data.email);
+      setSuccessMsg(
+        'If an account exists for that email address, Firebase has sent a password reset link.'
+      );
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to send password reset email.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetConfirmSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError('');
+    setSuccessMsg('');
+
+    const parsed = resetPasswordConfirmSchema.safeParse({
+      oobCode: resetOobCode,
+      newPassword,
+      confirmPassword: confirmNewPassword,
+    });
+
+    if (!parsed.success) {
+      setLocalError(formatValidationError(parsed.error));
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await confirmPasswordResetWithCode(parsed.data.oobCode, parsed.data.newPassword);
+      setSuccessMsg('Password updated successfully. You can now sign in with your new password.');
+      setMode('login');
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+    } catch (err) {
+      setLocalError(mapFirebaseAuthError(err));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const isWideForm = mode === 'register-student' || mode === 'register-alumni';
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-[#051737] via-[#09285C] to-[#164B91] flex items-center justify-center p-4 relative overflow-hidden font-sans">
-      {/* Decorative ambient background glows */}
       <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-[#E9B52E]/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-[450px] h-[450px] bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
-
-      {/* Grid pattern overlay */}
       <div className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff08_1px,transparent_1px),linear-gradient(to_bottom,#ffffff08_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none" />
 
-      <div className="relative z-10 w-full max-w-md">
+      <div className={`relative z-10 w-full ${isWideForm ? 'max-w-xl' : 'max-w-md'}`}>
         <div className="bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden">
-          {/* Card Header Banner */}
           <div className="p-7 pb-5 bg-[#09285C] text-white text-center relative border-b border-[#164B91]/60">
             <div className="inline-block rounded-2xl bg-[#FAF9F6] px-6 py-4 border border-[#C6A25A]/70 shadow-xl mb-3">
               <MsgiLogo variant="full" theme="light" />
             </div>
 
-            <h1 className="font-brand text-xl font-bold tracking-wider text-white">
-              MSGI One
-            </h1>
+            <h1 className="font-brand text-xl font-bold tracking-wider text-white">MSGI One</h1>
             <p className="text-[11px] text-[#E9B52E] font-semibold mt-1 tracking-widest uppercase">
-              {mode === 'alumni-verify'
-                ? 'Step 2: College Alumni Verification'
-                : mode === 'login'
-                  ? '2-Step Verified Alumni Portal'
-                  : 'Alumni Password Recovery'}
+              {mode === 'login' && 'Verified Student & Alumni Portal'}
+              {mode === 'register-student' && 'Student Onboarding & Registration'}
+              {mode === 'register-alumni' && 'Alumni Onboarding & Registration'}
+              {mode === 'forgot-password' && 'Password Recovery'}
+              {mode === 'reset-password' && 'Set New Password'}
             </p>
+          </div>
 
-            {/* 2-Step Verification Stepper */}
-            {isTwoStepFlow && (
-              <div className="mt-4 flex items-center justify-center gap-2 text-[11px] font-semibold">
-                <div
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
-                    mode === 'alumni-verify'
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                      : 'bg-[#E9B52E]/20 text-[#E9B52E] border-[#E9B52E]/40'
-                  }`}
-                >
-                  {mode === 'alumni-verify' ? (
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <span className="w-4 h-4 rounded-full bg-[#E9B52E] text-[#09285C] text-[10px] font-bold flex items-center justify-center">
-                      1
-                    </span>
-                  )}
-                  <span>Account Login</span>
-                </div>
-
-                <span className="w-4 h-[1px] bg-white/25" />
-
-                <div
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
-                    mode === 'alumni-verify'
-                      ? 'bg-[#E9B52E]/20 text-[#E9B52E] border-[#E9B52E]/40'
-                      : 'bg-white/5 text-blue-200/70 border-white/15'
-                  }`}
-                >
-                  <span
-                    className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center ${
-                      mode === 'alumni-verify'
-                        ? 'bg-[#E9B52E] text-[#09285C]'
-                        : 'bg-white/15 text-blue-100'
-                    }`}
-                  >
-                    2
-                  </span>
-                  <span>Alumni Check</span>
+          <div className="p-7 pt-6">
+            {!isConfigured && configError && (
+              <div
+                role="alert"
+                className="mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Firebase Configuration Required</p>
+                  <p className="mt-0.5">{configError}</p>
                 </div>
               </div>
             )}
-          </div>
 
-          {/* Auth Body */}
-          <div className="p-7 pt-6">
-            {/* Session Expiration / Logout Notice */}
-            {sessionNotice && mode === 'login' && !error && !successMsg && (
+            {sessionNotice && mode === 'login' && !activeError && !successMsg && (
               <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-start gap-2">
                 <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>{sessionNotice}</span>
               </div>
             )}
 
-            {/* Success Banner */}
             {successMsg && (
               <div className="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -332,40 +338,39 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
               </div>
             )}
 
-            {/* Error Banner */}
-            {error && (
+            {activeError && (
               <div
                 role="alert"
                 className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
+                <span>{activeError}</span>
               </div>
             )}
 
-            {/* STEP 1: PRIMARY ACCOUNT LOGIN */}
+            {/* LOGIN FORM */}
             {mode === 'login' && (
               <form onSubmit={handleLoginSubmit} className="space-y-4" noValidate>
                 <div>
                   <label
-                    htmlFor="login-username"
+                    htmlFor="login-email"
                     className="block text-xs font-bold text-slate-700 mb-1.5"
                   >
-                    Username or Alumni Email
+                    Email Address
                   </label>
                   <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
-                      id="login-username"
-                      type="text"
+                      id="login-email"
+                      type="email"
                       required
-                      autoComplete="username"
-                      value={username}
+                      autoComplete="email"
+                      value={loginEmail}
                       onChange={(e) => {
-                        setUsername(e.target.value);
-                        if (error) setError('');
+                        setLoginEmail(e.target.value);
+                        if (localError) setLocalError('');
                       }}
-                      placeholder="e.g. madhu or name@alumni.msgi.edu"
+                      placeholder="name@msgi.edu.in"
                       className="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] transition-all text-slate-900"
                     />
                   </div>
@@ -382,8 +387,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                     <button
                       type="button"
                       onClick={() => {
-                        setResetIdentifier(username);
-                        switchMode('forgot-request');
+                        setForgotEmail(loginEmail);
+                        switchMode('forgot-password');
                       }}
                       className="text-xs font-semibold text-[#164B91] hover:text-[#09285C] hover:underline cursor-pointer"
                     >
@@ -398,10 +403,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                       type={showPassword ? 'text' : 'password'}
                       required
                       autoComplete="current-password"
-                      value={password}
+                      value={loginPassword}
                       onChange={(e) => {
-                        setPassword(e.target.value);
-                        if (error) setError('');
+                        setLoginPassword(e.target.value);
+                        if (localError) setLocalError('');
                       }}
                       placeholder="Enter your password"
                       className="w-full pl-10 pr-10 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] transition-all text-slate-900"
@@ -425,7 +430,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                       onChange={(e) => setRememberMe(e.target.checked)}
                       className="rounded border-slate-300 text-[#164B91] focus:ring-[#164B91]"
                     />
-                    <span>Keep me signed in (8h)</span>
+                    <span>Keep me signed in</span>
                   </label>
                   <span className="text-[11px] text-slate-400">
                     {rememberMe ? 'Persistent session' : 'Tab session'}
@@ -434,116 +439,139 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
 
                 <button
                   type="submit"
-                  disabled={isLoading || lockoutSeconds > 0}
-                  className="w-full mt-2 py-3 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-sm font-bold shadow-lg shadow-[#09285C]/25 transition-all flex items-center justify-center gap-2 active:scale-98 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                  disabled={isSubmitting || !isConfigured}
+                  className="w-full mt-2 py-3 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-sm font-bold shadow-lg shadow-[#09285C]/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <span>
-                    {lockoutSeconds > 0
-                      ? `Locked (${lockoutSeconds}s)`
-                      : isLoading
-                        ? 'Verifying Credentials...'
-                        : 'Continue to Alumni Verification'}
-                  </span>
-                  {!isLoading && lockoutSeconds === 0 && (
-                    <ArrowRight className="w-4 h-4 text-[#E9B52E]" />
-                  )}
+                  <span>{isSubmitting ? 'Signing In...' : 'Sign In to MSGI One'}</span>
+                  {!isSubmitting && <ArrowRight className="w-4 h-4 text-[#E9B52E]" />}
                 </button>
+
+                <div className="pt-4 border-t border-slate-100 space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center">
+                    New to MSGI One? Create an Account
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('register-student')}
+                      className="py-2.5 px-3 rounded-xl border border-slate-200 hover:border-[#164B91] hover:bg-blue-50/50 text-xs font-bold text-[#09285C] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <GraduationCap className="w-4 h-4 text-[#164B91]" />
+                      <span>Student Sign Up</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('register-alumni')}
+                      className="py-2.5 px-3 rounded-xl border border-slate-200 hover:border-[#E9B52E] hover:bg-amber-50/50 text-xs font-bold text-[#09285C] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <UserPlus className="w-4 h-4 text-[#A68346]" />
+                      <span>Alumni Sign Up</span>
+                    </button>
+                  </div>
+                </div>
               </form>
             )}
 
-            {/* STEP 2: COLLEGE ALUMNI IDENTITY & OTP VERIFICATION */}
-            {mode === 'alumni-verify' && alumniChallenge && (
-              <form onSubmit={handleSecondVerificationSubmit} className="space-y-4" noValidate>
-                {/* Verified Account Identity Strip */}
-                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-3">
-                  <img
-                    src={alumniChallenge.user.avatar}
-                    alt={alumniChallenge.user.name}
-                    className="w-10 h-10 rounded-xl object-cover border border-[#C6A25A]"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <p className="text-xs font-bold text-slate-900 truncate">
-                        {alumniChallenge.user.name}
-                      </p>
-                      <BadgeCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      Confirm your MSGI college record &amp; email OTP to enter
-                    </p>
-                  </div>
-                </div>
-
-                {/* MSGI Student Email Address */}
-                <div>
-                  <label
-                    htmlFor="verify-student-email"
-                    className="block text-xs font-bold text-slate-700 mb-1.5"
-                  >
-                    MSGI Student Email Address
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="verify-student-email"
-                      type="email"
-                      required
-                      value={studentEmail}
-                      onChange={(e) => {
-                        setStudentEmail(e.target.value);
-                        if (error) setError('');
-                      }}
-                      placeholder="e.g. madhu.mitha@alumni.msgi.edu"
-                      className="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
-                    />
-                  </div>
-                </div>
-
-                {/* Student Batch & Department */}
-                <div className="grid grid-cols-2 gap-3">
+            {/* STUDENT REGISTRATION FORM */}
+            {mode === 'register-student' && (
+              <form onSubmit={handleStudentRegisterSubmit} className="space-y-3.5" noValidate>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label
-                      htmlFor="verify-batch"
-                      className="block text-xs font-bold text-slate-700 mb-1.5"
+                      htmlFor="student-fullname"
+                      className="block text-xs font-bold text-slate-700 mb-1"
                     >
-                      Student Batch
+                      Full Name
                     </label>
                     <div className="relative">
-                      <GraduationCap className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        id="verify-batch"
+                        id="student-fullname"
                         type="text"
-                        maxLength={11}
                         required
-                        value={studentBatch}
-                        onChange={(e) => {
-                          setStudentBatch(e.target.value.replace(/[^0-9\s-]/g, ''));
-                          if (error) setError('');
-                        }}
-                        placeholder="e.g. 2020-2024"
-                        className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Full name"
+                        className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
                       />
                     </div>
                   </div>
 
                   <div>
                     <label
-                      htmlFor="verify-dept"
-                      className="block text-xs font-bold text-slate-700 mb-1.5"
+                      htmlFor="student-email"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Personal or Institutional Email
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="student-email"
+                        type="email"
+                        required
+                        value={regEmail}
+                        onChange={(e) => setRegEmail(e.target.value)}
+                        placeholder="student@msgi.edu.in"
+                        className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="student-regno"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Student Register No.
+                    </label>
+                    <input
+                      id="student-regno"
+                      type="text"
+                      required
+                      value={registerNumber}
+                      onChange={(e) => setRegisterNumber(e.target.value)}
+                      placeholder="Register number"
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="student-branch"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      College Branch
+                    </label>
+                    <select
+                      id="student-branch"
+                      value={branchCode}
+                      onChange={(e) => setBranchCode(e.target.value as MsgiBranchCode)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    >
+                      {MSGI_BRANCHES.map((branch) => (
+                        <option key={branch.code} value={branch.code}>
+                          {branch.code}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="student-dept"
+                      className="block text-xs font-bold text-slate-700 mb-1"
                     >
                       Department
                     </label>
                     <select
-                      id="verify-dept"
-                      required
-                      value={department}
-                      onChange={(e) => {
-                        setDepartment(e.target.value);
-                        if (error) setError('');
-                      }}
-                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
+                      id="student-dept"
+                      value={departmentId}
+                      onChange={(e) => setDepartmentId(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
                     >
-                      <option value="">Select Dept</option>
                       {MSGI_DEPARTMENTS.map((dept) => (
                         <option key={dept} value={dept}>
                           {dept}
@@ -553,80 +581,114 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                   </div>
                 </div>
 
-                {/* Institutional Email OTP Verification */}
-                <div className="p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-1.5 font-bold text-[#09285C]">
-                      <MailCheck className="w-4 h-4 text-[#164B91]" />
-                      Institutional Email OTP
-                    </span>
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      {otpSecondsLeft > 0 ? `Expires in ${otpSecondsLeft}s` : 'Expired'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600">
-                    Sent to <strong>{alumniChallenge.maskedEmail}</strong>. Preview code:{' '}
-                    <code className="bg-white px-2 py-0.5 rounded border border-blue-200 font-bold tracking-widest text-[#09285C]">
-                      {alumniChallenge.otpCode}
-                    </code>
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <input
-                      id="verify-otp"
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      required
-                      value={alumniOtpCode}
-                      onChange={(e) => {
-                        setAlumniOtpCode(e.target.value.replace(/\D/g, ''));
-                        if (error) setError('');
-                      }}
-                      placeholder="Enter 6-digit OTP"
-                      className="flex-1 px-3.5 py-2 text-sm tracking-widest font-mono bg-white border border-blue-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleResendAlumniOtp}
-                      className="px-3 py-2 rounded-xl bg-white border border-blue-200 text-xs font-bold text-[#164B91] hover:bg-blue-100/60 flex items-center gap-1 shrink-0 cursor-pointer"
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="student-adm-year"
+                      className="block text-xs font-bold text-slate-700 mb-1"
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Resend</span>
-                    </button>
+                      Admission Year
+                    </label>
+                    <input
+                      id="student-adm-year"
+                      type="number"
+                      min={2015}
+                      max={2035}
+                      required
+                      value={admissionYear}
+                      onChange={(e) => setAdmissionYear(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="student-grad-year"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Expected Graduation
+                    </label>
+                    <input
+                      id="student-grad-year"
+                      type="number"
+                      min={2019}
+                      max={2040}
+                      required
+                      value={graduationYear}
+                      onChange={(e) => setGraduationYear(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="student-curr-year"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Academic Year
+                    </label>
+                    <select
+                      id="student-curr-year"
+                      value={currentAcademicYear}
+                      onChange={(e) => setCurrentAcademicYear(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    >
+                      <option value="1">1st Year</option>
+                      <option value="2">2nd Year</option>
+                      <option value="3">3rd Year</option>
+                      <option value="4">4th Year</option>
+                      <option value="5">5th Year</option>
+                    </select>
                   </div>
                 </div>
 
-                {/* Collapsible Demo College Record Hint for testing madhu */}
-                {alumniChallenge.user.username === 'madhu' && (
-                  <div className="text-center">
-                    <button
-                      type="button"
-                      onClick={() => setShowDemoRecordHint(!showDemoRecordHint)}
-                      className="text-[11px] font-semibold text-[#164B91] hover:underline cursor-pointer"
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="student-password"
+                      className="block text-xs font-bold text-slate-700 mb-1"
                     >
-                      {showDemoRecordHint
-                        ? 'Hide demo college record'
-                        : 'Need demo MSGI record details?'}
-                    </button>
-                    {showDemoRecordHint && (
-                      <div className="mt-1.5 p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                        Student Email: <code className="font-bold">madhu.mitha@alumni.msgi.edu</code> &bull; Batch:{' '}
-                        <code className="font-bold">2015-2019</code> &bull; Dept:{' '}
-                        <code className="font-bold">ECE</code>
-                      </div>
-                    )}
+                      Password
+                    </label>
+                    <input
+                      id="student-password"
+                      type="password"
+                      required
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="Create strong password"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
                   </div>
-                )}
+
+                  <div>
+                    <label
+                      htmlFor="student-confirm-password"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Confirm Password
+                    </label>
+                    <input
+                      id="student-confirm-password"
+                      type="password"
+                      required
+                      value={regConfirmPassword}
+                      onChange={(e) => setRegConfirmPassword(e.target.value)}
+                      placeholder="Re-enter password"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+                </div>
+
+                <PasswordStrengthChecklist password={regPassword} />
 
                 <button
                   type="submit"
-                  disabled={isLoading}
+                  disabled={isSubmitting || !isConfigured}
                   className="w-full py-3 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-sm font-bold shadow-lg shadow-[#09285C]/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
-                  <ShieldCheck className="w-4 h-4 text-[#E9B52E]" />
-                  <span>
-                    {isLoading ? 'Verifying Alumni Record...' : 'Verify & Enter Alumni Portal'}
-                  </span>
+                  <span>{isSubmitting ? 'Creating Student Account...' : 'Create Student Account'}</span>
+                  {!isSubmitting && <ArrowRight className="w-4 h-4 text-[#E9B52E]" />}
                 </button>
 
                 <button
@@ -635,46 +697,296 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                   className="w-full py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Use Different Account</span>
+                  <span>Back to Sign In</span>
                 </button>
               </form>
             )}
 
-            {/* FORGOT PASSWORD — STEP 1 */}
-            {mode === 'forgot-request' && (
-              <form onSubmit={handleRequestReset} className="space-y-4">
+            {/* ALUMNI REGISTRATION FORM */}
+            {mode === 'register-alumni' && (
+              <form onSubmit={handleAlumniRegisterSubmit} className="space-y-3.5" noValidate>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="alumni-fullname"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Full Name
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="alumni-fullname"
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Full name"
+                        className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="alumni-email"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Email Address
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="alumni-email"
+                        type="email"
+                        required
+                        value={regEmail}
+                        onChange={(e) => setRegEmail(e.target.value)}
+                        placeholder="alumni@domain.com"
+                        className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="alumni-regno"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Register / Grad ID
+                    </label>
+                    <input
+                      id="alumni-regno"
+                      type="text"
+                      required
+                      value={registerNumber}
+                      onChange={(e) => setRegisterNumber(e.target.value)}
+                      placeholder="Register or Grad ID"
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="alumni-branch"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      College Branch
+                    </label>
+                    <select
+                      id="alumni-branch"
+                      value={branchCode}
+                      onChange={(e) => setBranchCode(e.target.value as MsgiBranchCode)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    >
+                      {MSGI_BRANCHES.map((branch) => (
+                        <option key={branch.code} value={branch.code}>
+                          {branch.code}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="alumni-dept"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Department
+                    </label>
+                    <select
+                      id="alumni-dept"
+                      value={departmentId}
+                      onChange={(e) => setDepartmentId(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    >
+                      {MSGI_DEPARTMENTS.map((dept) => (
+                        <option key={dept} value={dept}>
+                          {dept}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label
+                      htmlFor="alumni-adm-year"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Admission Year
+                    </label>
+                    <input
+                      id="alumni-adm-year"
+                      type="number"
+                      min={1947}
+                      max={2030}
+                      required
+                      value={admissionYear}
+                      onChange={(e) => setAdmissionYear(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="alumni-grad-year"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Graduation Year
+                    </label>
+                    <input
+                      id="alumni-grad-year"
+                      type="number"
+                      min={1950}
+                      max={2035}
+                      required
+                      value={graduationYear}
+                      onChange={(e) => setGraduationYear(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="alumni-company"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Company (Optional)
+                    </label>
+                    <div className="relative">
+                      <Building2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="alumni-company"
+                        type="text"
+                        value={currentCompany}
+                        onChange={(e) => setCurrentCompany(e.target.value)}
+                        placeholder="Company"
+                        className="w-full pl-8 pr-2 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="alumni-title"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Job Title (Optional)
+                    </label>
+                    <div className="relative">
+                      <Briefcase className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="alumni-title"
+                        type="text"
+                        value={currentJobTitle}
+                        onChange={(e) => setCurrentJobTitle(e.target.value)}
+                        placeholder="Role"
+                        className="w-full pl-8 pr-2 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="alumni-password"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Password
+                    </label>
+                    <input
+                      id="alumni-password"
+                      type="password"
+                      required
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="Create strong password"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="alumni-confirm-password"
+                      className="block text-xs font-bold text-slate-700 mb-1"
+                    >
+                      Confirm Password
+                    </label>
+                    <input
+                      id="alumni-confirm-password"
+                      type="password"
+                      required
+                      value={regConfirmPassword}
+                      onChange={(e) => setRegConfirmPassword(e.target.value)}
+                      placeholder="Re-enter password"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
+                    />
+                  </div>
+                </div>
+
+                <PasswordStrengthChecklist password={regPassword} />
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting || !isConfigured}
+                  className="w-full py-3 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-sm font-bold shadow-lg shadow-[#09285C]/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <span>{isSubmitting ? 'Creating Alumni Account...' : 'Create Alumni Account'}</span>
+                  {!isSubmitting && <ArrowRight className="w-4 h-4 text-[#E9B52E]" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="w-full py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Sign In</span>
+                </button>
+              </form>
+            )}
+
+            {/* FORGOT PASSWORD */}
+            {mode === 'forgot-password' && (
+              <form onSubmit={handleForgotSubmit} className="space-y-4" noValidate>
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 leading-relaxed">
-                  Enter your registered MSGI alumni username or institutional email. Only verified,
-                  authorized alumni accounts can reset their password.
+                  Enter the email address associated with your MSGI One account. Firebase Auth will
+                  send a secure password reset link to your inbox.
                 </div>
 
                 <div>
                   <label
-                    htmlFor="reset-identifier"
+                    htmlFor="forgot-email"
                     className="block text-xs font-bold text-slate-700 mb-1.5"
                   >
-                    Registered Username or Alumni Email
+                    Registered Email Address
                   </label>
                   <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
-                      id="reset-identifier"
-                      type="text"
+                      id="forgot-email"
+                      type="email"
                       required
-                      value={resetIdentifier}
-                      onChange={(e) => setResetIdentifier(e.target.value)}
-                      placeholder="e.g. madhu or madhu.mitha@alumni.msgi.edu"
-                      className="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] transition-all text-slate-900"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder="name@msgi.edu.in"
+                      className="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
                     />
                   </div>
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full py-3 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-sm font-bold shadow-lg shadow-[#09285C]/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={isSubmitting || !isConfigured}
+                  className="w-full py-3 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-sm font-bold shadow-lg shadow-[#09285C]/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <KeyRound className="w-4 h-4 text-[#E9B52E]" />
-                  <span>Send Verification Code</span>
+                  <span>{isSubmitting ? 'Sending Reset Link...' : 'Send Password Reset Email'}</span>
                 </button>
 
                 <button
@@ -688,45 +1000,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
               </form>
             )}
 
-            {/* FORGOT PASSWORD — STEP 2 */}
-            {mode === 'forgot-verify' && resetChallenge && (
-              <form onSubmit={handleCompleteReset} className="space-y-4">
-                <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-xs text-blue-950 space-y-1">
-                  <div className="flex items-center gap-1.5 font-bold text-[#09285C]">
-                    <MailCheck className="w-4 h-4 text-[#164B91]" />
-                    <span>Verification Code Dispatched</span>
+            {/* PASSWORD RESET CONFIRMATION (FROM FIREBASE EMAIL LINK) */}
+            {mode === 'reset-password' && (
+              <form onSubmit={handleResetConfirmSubmit} className="space-y-4" noValidate>
+                {resetEmailLabel && (
+                  <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-[#09285C] font-semibold">
+                    Resetting password for <strong>{resetEmailLabel}</strong>
                   </div>
-                  <p className="text-[11px] text-slate-600">
-                    A 6-digit recovery code was generated for <strong>{resetChallenge.maskedEmail}</strong>{' '}
-                    (expires in 2 minutes).
-                  </p>
-                  <p className="text-[11px] text-[#09285C] font-semibold pt-0.5">
-                    Demo Verification Code:{' '}
-                    <code className="bg-white px-2 py-0.5 rounded border border-blue-200 font-bold tracking-widest">
-                      {resetChallenge.code}
-                    </code>
-                  </p>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="reset-code"
-                    className="block text-xs font-bold text-slate-700 mb-1.5"
-                  >
-                    6-Digit Verification Code
-                  </label>
-                  <input
-                    id="reset-code"
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    required
-                    value={verificationCode}
-                    onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, ''))}
-                    placeholder="Enter 6-digit code"
-                    className="w-full px-4 py-2.5 text-sm tracking-widest font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
-                  />
-                </div>
+                )}
 
                 <div>
                   <label
@@ -744,7 +1025,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       placeholder="Create a strong password"
-                      className="w-full pl-10 pr-10 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
+                      className="w-full pl-10 pr-10 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
                     />
                     <button
                       type="button"
@@ -754,26 +1035,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                       {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
-
-                  <div className="mt-2 grid grid-cols-2 gap-1 text-[11px]">
-                    {[
-                      { ok: passwordStrength.minLength, label: '8+ characters' },
-                      { ok: passwordStrength.hasUpper, label: 'Uppercase letter' },
-                      { ok: passwordStrength.hasLower, label: 'Lowercase letter' },
-                      { ok: passwordStrength.hasNumber, label: 'Number (0-9)' },
-                      { ok: passwordStrength.hasSpecial, label: 'Special character' },
-                    ].map((rule) => (
-                      <div
-                        key={rule.label}
-                        className={`flex items-center gap-1 ${
-                          rule.ok ? 'text-emerald-700 font-semibold' : 'text-slate-400'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3 h-3 shrink-0" />
-                        <span>{rule.label}</span>
-                      </div>
-                    ))}
-                  </div>
+                  <PasswordStrengthChecklist password={newPassword} />
                 </div>
 
                 <div>
@@ -787,19 +1049,19 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                     id="reset-confirm-password"
                     type="password"
                     required
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
                     placeholder="Re-enter new password"
-                    className="w-full px-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
+                    className="w-full px-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91]"
                   />
                 </div>
 
                 <button
                   type="submit"
-                  disabled={isLoading}
+                  disabled={isSubmitting || !isConfigured}
                   className="w-full py-3 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-sm font-bold shadow-lg shadow-[#09285C]/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
-                  <span>{isLoading ? 'Updating Password...' : 'Reset Password & Continue'}</span>
+                  <span>{isSubmitting ? 'Updating Password...' : 'Reset Password'}</span>
                 </button>
 
                 <button
@@ -808,14 +1070,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                   className="w-full py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Cancel</span>
+                  <span>Back to Sign In</span>
                 </button>
               </form>
             )}
 
             <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-center gap-2 text-[11px] text-slate-500 text-center">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>2-Step MSGI Alumni Verification • Protected Session</span>
+              <span>Firebase Authenticated &bull; Server-Verified MSGI Portal</span>
             </div>
           </div>
         </div>

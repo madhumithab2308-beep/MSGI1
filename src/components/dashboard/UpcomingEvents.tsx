@@ -1,11 +1,10 @@
-﻿import React from 'react';
+import React from 'react';
 import {
   Calendar,
   MapPin,
   Users,
   CheckCircle2,
   Clock,
-  Sparkles,
   Video,
   ArrowRight,
 } from 'lucide-react';

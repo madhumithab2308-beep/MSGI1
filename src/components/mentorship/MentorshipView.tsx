@@ -1,23 +1,27 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
-  GraduationCap,
   Sparkles,
-  Calendar,
-  Clock,
   Video,
-  CheckCircle2,
-  BookOpen,
   ArrowRight,
   Search,
 } from 'lucide-react';
 import { AlumniProfile } from '../../types';
+import { EmptyState } from '../common/StateViews';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
 interface MentorshipViewProps {
   mentors: AlumniProfile[];
+  canRegisterAsMentor?: boolean;
   onBookSession: (mentor: AlumniProfile) => void;
+  onRegisterMentor?: () => void;
 }
 
-export const MentorshipView: React.FC<MentorshipViewProps> = ({ mentors, onBookSession }) => {
+export const MentorshipView: React.FC<MentorshipViewProps> = ({
+  mentors,
+  canRegisterAsMentor = false,
+  onBookSession,
+  onRegisterMentor,
+}) => {
   const [activeCategory, setActiveCategory] = useState<string>('All');
   const [search, setSearch] = useState('');
 
@@ -56,16 +60,17 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({ mentors, onBookS
             Connect 1:1 for resume reviews, career roadmaps, graduate school applications, and technical mock interviews. Free & community-led.
           </p>
 
-          <div className="mt-6 flex flex-wrap gap-3">
-            <button
-              onClick={() => {
-                alert('Thank you for offering to mentor! The MSGI Alumni Relations office will reach out.');
-              }}
-              className="px-5 py-2.5 rounded-xl bg-[#E9B52E] hover:bg-[#d8a21d] text-[#09285C] text-xs font-bold transition-all shadow-md active:scale-95"
-            >
-              + Register as a Mentor
-            </button>
-          </div>
+          {canRegisterAsMentor && (
+            <div className="mt-6 flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={onRegisterMentor}
+                className="px-5 py-2.5 rounded-xl bg-[#E9B52E] hover:bg-[#d8a21d] text-[#09285C] text-xs font-bold transition-all shadow-md active:scale-95 cursor-pointer"
+              >
+                + Register as a Mentor
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -106,7 +111,8 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({ mentors, onBookS
       </div>
 
       {/* Mentors Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+      {filteredMentors.length > 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {filteredMentors.map((mentor) => (
           <div
             key={mentor.id}
@@ -115,7 +121,7 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({ mentors, onBookS
             <div>
               <div className="flex items-start gap-3 mb-3">
                 <img
-                  src={mentor.avatar}
+                  src={sanitizeAvatarUrl(mentor.avatar, mentor.name)}
                   alt={mentor.name}
                   className="w-14 h-14 rounded-2xl object-cover border-2 border-slate-100 group-hover:scale-105 transition-transform"
                 />
@@ -163,7 +169,19 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({ mentors, onBookS
             </div>
           </div>
         ))}
-      </div>
+        </div>
+      ) : (
+        <EmptyState
+          icon={<Sparkles className="w-6 h-6" />}
+          title="No mentors matched your filter"
+          description="Try clearing the topic search or switching to All Mentors."
+          actionLabel="Reset Filters"
+          onAction={() => {
+            setActiveCategory('All');
+            setSearch('');
+          }}
+        />
+      )}
     </div>
   );
 };

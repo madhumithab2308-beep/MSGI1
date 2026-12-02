@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
   Briefcase,
   Search,
@@ -10,22 +10,35 @@ import {
   PlusCircle,
 } from 'lucide-react';
 import { JobOpportunity } from '../../types';
+import { EmptyState } from '../common/StateViews';
+import { sanitizeAvatarUrl, sanitizeHttpsUrl } from '../../utils/urlSanitizer';
 
 interface CareersViewProps {
   jobs: JobOpportunity[];
+  opportunityMode?: 'jobs' | 'internships';
+  canPostOpportunity?: boolean;
   onApplyClick: (job: JobOpportunity) => void;
   onToggleSave: (jobId: string) => void;
+  onPostOpportunityClick?: () => void;
 }
 
 export const CareersView: React.FC<CareersViewProps> = ({
   jobs,
+  opportunityMode = 'jobs',
+  canPostOpportunity = false,
   onApplyClick,
   onToggleSave,
+  onPostOpportunityClick,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedMode, setSelectedMode] = useState<string>('All');
 
-  const filteredJobs = jobs.filter((j) => {
+  const isInternshipsMode = opportunityMode === 'internships';
+  const scopedJobs = jobs.filter((j) =>
+    isInternshipsMode ? j.type === 'Internship' : j.type !== 'Internship'
+  );
+
+  const filteredJobs = scopedJobs.filter((j) => {
     const term = searchTerm.toLowerCase();
     const matchesSearch =
       j.title.toLowerCase().includes(term) ||
@@ -48,22 +61,27 @@ export const CareersView: React.FC<CareersViewProps> = ({
             </div>
             <div>
               <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-                MSGI Career Board & Referrals
+                {isInternshipsMode ? 'MSGI Student Internships' : 'MSGI Career Board & Referrals'}
               </h1>
               <p className="text-xs sm:text-sm text-slate-500">
-                Opportunities shared directly by alumni working across Fortune 500s and high-growth startups
+                {isInternshipsMode
+                  ? 'Internship openings and alumni-sponsored student training programs across partner companies'
+                  : 'Opportunities shared directly by alumni working across Fortune 500s and high-growth startups'}
               </p>
             </div>
           </div>
         </div>
 
-        <button
-          onClick={() => alert('Post Job dialog opened. In production, verified alumni can post referral openings.')}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-xs font-bold transition-all shadow-md active:scale-95 self-start md:self-auto"
-        >
-          <PlusCircle className="w-4 h-4 text-[#E9B52E]" />
-          <span>Post an Opportunity</span>
-        </button>
+        {canPostOpportunity && (
+          <button
+            type="button"
+            onClick={onPostOpportunityClick}
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-xs font-bold transition-all shadow-md active:scale-95 self-start md:self-auto cursor-pointer"
+          >
+            <PlusCircle className="w-4 h-4 text-[#E9B52E]" />
+            <span>{isInternshipsMode ? 'Post an Internship' : 'Post an Opportunity'}</span>
+          </button>
+        )}
       </div>
 
       {/* Search & Filter */}
@@ -97,7 +115,8 @@ export const CareersView: React.FC<CareersViewProps> = ({
       </div>
 
       {/* Jobs Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+      {filteredJobs.length > 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {filteredJobs.map((job) => (
           <div
             key={job.id}
@@ -106,8 +125,8 @@ export const CareersView: React.FC<CareersViewProps> = ({
             <div>
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="w-11 h-11 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center p-2 shadow-2xs">
-                  {job.companyLogo ? (
-                    <img src={job.companyLogo} alt={job.company} className="w-full h-full object-contain" />
+                  {sanitizeHttpsUrl(job.companyLogo) ? (
+                    <img src={sanitizeHttpsUrl(job.companyLogo)} alt={job.company} className="w-full h-full object-contain" />
                   ) : (
                     <Building className="w-5 h-5 text-slate-400" />
                   )}
@@ -167,7 +186,7 @@ export const CareersView: React.FC<CareersViewProps> = ({
               {/* Referral info */}
               <div className="mt-3 p-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-2 text-xs">
                 <img
-                  src={job.postedByAlumni.avatar}
+                  src={sanitizeAvatarUrl(job.postedByAlumni.avatar, job.postedByAlumni.name)}
                   alt={job.postedByAlumni.name}
                   className="w-6 h-6 rounded-full object-cover"
                 />
@@ -199,7 +218,31 @@ export const CareersView: React.FC<CareersViewProps> = ({
             </div>
           </div>
         ))}
-      </div>
+        </div>
+      ) : (
+        <EmptyState
+          icon={<Briefcase className="w-6 h-6" />}
+          title={
+            isInternshipsMode && scopedJobs.length === 0
+              ? 'No active internships posted yet'
+              : 'No matching opportunities found'
+          }
+          description={
+            isInternshipsMode && scopedJobs.length === 0
+              ? 'Verified alumni-sponsored student internships will appear here once Phase 1 Firestore collections are connected.'
+              : 'Try adjusting your search keywords or work-mode filter.'
+          }
+          actionLabel={searchTerm || selectedMode !== 'All' ? 'Clear Filters' : undefined}
+          onAction={
+            searchTerm || selectedMode !== 'All'
+              ? () => {
+                  setSearchTerm('');
+                  setSelectedMode('All');
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 };

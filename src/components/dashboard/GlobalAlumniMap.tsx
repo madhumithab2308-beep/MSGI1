@@ -1,14 +1,11 @@
-﻿import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
 import {
   Globe2,
   Filter,
-  Users,
   Compass,
-  ArrowUpRight,
   Sparkles,
-  MapPin,
   Building,
   RotateCcw,
 } from 'lucide-react';

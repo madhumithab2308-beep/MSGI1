@@ -1,19 +1,19 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
   Users,
   Search,
-  Filter,
   MapPin,
-  Briefcase,
-  GraduationCap,
   Sparkles,
   UserPlus,
   Clock,
   MessageSquare,
   Building,
 } from 'lucide-react';
-import { AlumniProfile } from '../../types';
+import { AlumniProfile, MsgiBranchCode } from '../../types';
 import { DEPARTMENTS, BATCH_YEARS } from '../../data/mockStats';
+import { MSGI_BRANCHES } from '../../data/msgiBranches';
+import { EmptyState } from '../common/StateViews';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
 interface AlumniDirectoryViewProps {
   alumniList: AlumniProfile[];
@@ -27,6 +27,7 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
   onOpenMessage,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [selectedBranch, setSelectedBranch] = useState<MsgiBranchCode | 'All'>('All');
   const [selectedDept, setSelectedDept] = useState('All Departments');
   const [selectedBatch, setSelectedBatch] = useState('All Batches');
   const [onlyMentors, setOnlyMentors] = useState(false);
@@ -40,6 +41,8 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
       a.location.toLowerCase().includes(term) ||
       a.skills.some((s) => s.toLowerCase().includes(term));
 
+    const matchesBranch = selectedBranch === 'All' || a.branchCode === selectedBranch;
+
     const matchesDept =
       selectedDept === 'All Departments' || a.department === selectedDept;
 
@@ -52,8 +55,16 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
 
     const matchesMentor = !onlyMentors || a.isMentor;
 
-    return matchesSearch && matchesDept && matchesBatch && matchesMentor;
+    return matchesSearch && matchesBranch && matchesDept && matchesBatch && matchesMentor;
   });
+
+  const resetFilters = () => {
+    setSearchTerm('');
+    setSelectedBranch('All');
+    setSelectedDept('All Departments');
+    setSelectedBatch('All Batches');
+    setOnlyMentors(false);
+  };
 
   return (
     <div className="space-y-6">
@@ -96,7 +107,20 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <select
+              value={selectedBranch}
+              onChange={(e) => setSelectedBranch(e.target.value as MsgiBranchCode | 'All')}
+              className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
+            >
+              <option value="All">All MSGI Branches</option>
+              {MSGI_BRANCHES.map((branch) => (
+                <option key={branch.code} value={branch.code}>
+                  {branch.code} — {branch.name}
+                </option>
+              ))}
+            </select>
+
             <select
               value={selectedDept}
               onChange={(e) => setSelectedDept(e.target.value)}
@@ -136,7 +160,8 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
       </div>
 
       {/* Directory Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      {filteredAlumni.length > 0 ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
         {filteredAlumni.map((person) => {
           const isPending = person.connectionStatus === 'pending';
           const isConnected = person.connectionStatus === 'connected';
@@ -150,7 +175,7 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
                 <div className="flex items-start justify-between gap-3 mb-3">
                   <div className="relative">
                     <img
-                      src={person.avatar}
+                      src={sanitizeAvatarUrl(person.avatar, person.name)}
                       alt={person.name}
                       className="w-14 h-14 rounded-2xl object-cover border-2 border-slate-100 group-hover:scale-105 transition-transform"
                     />
@@ -237,7 +262,16 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
             </div>
           );
         })}
-      </div>
+        </div>
+      ) : (
+        <EmptyState
+          icon={<Users className="w-6 h-6" />}
+          title="No matching alumni profiles"
+          description="Try broadening your search terms, switching branches, or clearing the active filters."
+          actionLabel="Reset Filters"
+          onAction={resetFilters}
+        />
+      )}
     </div>
   );
 };

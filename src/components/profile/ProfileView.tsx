@@ -7,12 +7,29 @@ import {
   ShieldCheck,
   Edit3,
 } from 'lucide-react';
-import { CURRENT_USER } from '../../data/mockAlumni';
+import { PortalIdentity } from '../../types/auth';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
-export const ProfileView: React.FC = () => {
+interface ProfileViewProps {
+  identity: PortalIdentity;
+  onUpdateBio: (bio: string) => void;
+  onToggleMentorship: () => void;
+}
+
+export const ProfileView: React.FC<ProfileViewProps> = ({
+  identity,
+  onUpdateBio,
+  onToggleMentorship,
+}) => {
   const [isEditingBio, setIsEditingBio] = useState(false);
-  const [bioText, setBioText] = useState(CURRENT_USER.bio);
-  const [isAvailableForMentorship, setIsAvailableForMentorship] = useState(true);
+  const [bioText, setBioText] = useState(identity.bio);
+
+  const companyInitials = identity.company
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => word[0]?.toUpperCase() ?? '')
+    .join('') || 'MS';
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
@@ -32,8 +49,8 @@ export const ProfileView: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-end gap-4">
               <div className="relative">
                 <img
-                  src={CURRENT_USER.avatar}
-                  alt={CURRENT_USER.name}
+                  src={sanitizeAvatarUrl(identity.avatar, identity.displayName)}
+                  alt={identity.displayName}
                   className="w-28 h-28 sm:w-36 sm:h-36 rounded-3xl object-cover border-4 border-white shadow-xl bg-white"
                 />
                 <span className="absolute bottom-1 right-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-white" />
@@ -42,30 +59,39 @@ export const ProfileView: React.FC = () => {
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-                    {CURRENT_USER.name}
+                    {identity.displayName}
                   </h1>
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#E9B52E]/20 text-[#09285C] border border-[#E9B52E]/40 flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" /> Verified Alum
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    {identity.isDevelopmentSession ? 'Dev Session Profile' : 'Verified Member'}
                   </span>
                 </div>
 
                 <p className="text-xs sm:text-sm font-semibold text-[#164B91] mt-0.5">
-                  {CURRENT_USER.headline}
+                  {identity.headline}
                 </p>
 
                 <p className="text-xs text-slate-500 flex items-center gap-1.5 mt-1">
                   <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{CURRENT_USER.location}</span>
+                  <span>{identity.location}</span>
                   <span>•</span>
-                  <span>Batch of {CURRENT_USER.batch} ({CURRENT_USER.deptShort})</span>
+                  <span>
+                    Batch {identity.batchLabel} ({identity.deptShort})
+                  </span>
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 self-start sm:self-auto">
               <button
-                onClick={() => setIsEditingBio(!isEditingBio)}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors shadow-2xs"
+                type="button"
+                onClick={() => {
+                  if (!isEditingBio) {
+                    setBioText(identity.bio);
+                  }
+                  setIsEditingBio(!isEditingBio);
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors shadow-2xs cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>Edit Profile</span>
@@ -87,40 +113,49 @@ export const ProfileView: React.FC = () => {
                   rows={3}
                 />
                 <button
-                  onClick={() => setIsEditingBio(false)}
-                  className="px-4 py-1.5 bg-[#09285C] text-white text-xs font-bold rounded-lg"
+                  type="button"
+                  onClick={() => {
+                    onUpdateBio(bioText);
+                    setIsEditingBio(false);
+                  }}
+                  className="px-4 py-1.5 bg-[#09285C] text-white text-xs font-bold rounded-lg cursor-pointer"
                 >
                   Save Bio
                 </button>
               </div>
             ) : (
-              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">{bioText}</p>
+              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">{identity.bio}</p>
             )}
           </div>
 
-          {/* Mentorship Status Badge */}
-          <div className="mt-4 p-4 rounded-2xl bg-amber-50/60 border border-amber-200/80 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Sparkles className="w-5 h-5 text-[#E9B52E]" />
-              <div>
-                <h4 className="text-xs font-bold text-slate-900">Active Mentor on MSGI One</h4>
-                <p className="text-[11px] text-slate-600">
-                  You are currently accepting 1:1 mentorship bookings from junior students and alumni
-                </p>
+          {/* Mentorship Status Badge (Alumni & Admin only) */}
+          {identity.userRole !== 'student' && (
+            <div className="mt-4 p-4 rounded-2xl bg-amber-50/60 border border-amber-200/80 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <Sparkles className="w-5 h-5 text-[#E9B52E]" />
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900">Mentorship Availability</h4>
+                  <p className="text-[11px] text-slate-600">
+                    {identity.isMentor
+                      ? 'You are currently accepting 1:1 mentorship bookings from junior students and alumni'
+                      : 'Mentorship requests are currently paused on your profile'}
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <button
-              onClick={() => setIsAvailableForMentorship(!isAvailableForMentorship)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
-                isAvailableForMentorship
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-slate-200 text-slate-600'
-              }`}
-            >
-              {isAvailableForMentorship ? 'Accepting Requests' : 'Paused'}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={onToggleMentorship}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  identity.isMentor
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-200 text-slate-600'
+                }`}
+              >
+                {identity.isMentor ? 'Accepting Requests' : 'Paused'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -136,24 +171,16 @@ export const ProfileView: React.FC = () => {
           <div className="space-y-3">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center font-bold text-xs text-[#09285C] shrink-0">
-                MSGI
+                {identity.branchCode}
               </div>
               <div>
                 <h4 className="text-xs font-bold text-slate-900">
-                  Meenakshi Sundararajan Engineering College (MSGI)
+                  {identity.branchName} ({identity.branchCode})
                 </h4>
-                <p className="text-xs text-slate-600 font-medium">
-                  B.E. in Electronics & Communication Engineering (ECE)
+                <p className="text-xs text-slate-600 font-medium">{identity.department}</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Batch {identity.batchLabel} &bull; {identity.email}
                 </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">2015 - 2019 • First Class with Distinction (8.9 CGPA)</p>
-                <div className="mt-2 flex flex-wrap gap-1">
-                  <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
-                    IEEE Student Branch Chair
-                  </span>
-                  <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
-                    MSGI Tech Fest Coordinator
-                  </span>
-                </div>
               </div>
             </div>
           </div>
@@ -169,26 +196,25 @@ export const ProfileView: React.FC = () => {
           <div className="space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center font-bold text-xs text-emerald-800 shrink-0">
-                ZC
+                {companyInitials}
               </div>
               <div>
-                <h4 className="text-xs font-bold text-slate-900">Senior Product Engineer</h4>
-                <p className="text-xs text-[#164B91] font-medium">Zoho Corporation • Chennai, India</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">2021 - Present • 3+ yrs</p>
-                <p className="text-xs text-slate-600 mt-1">
-                  Building next-gen distributed collaboration applications and micro-frontend architectures.
+                <h4 className="text-xs font-bold text-slate-900">{identity.role}</h4>
+                <p className="text-xs text-[#164B91] font-medium">
+                  {identity.company} &bull; {identity.location}
                 </p>
-              </div>
-            </div>
-
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center font-bold text-xs text-slate-700 shrink-0">
-                FW
-              </div>
-              <div>
-                <h4 className="text-xs font-bold text-slate-900">Software Engineer</h4>
-                <p className="text-xs text-slate-600 font-medium">Freshworks • Chennai</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">2019 - 2021 • 2 yrs</p>
+                {identity.skills.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {identity.skills.map((skill) => (
+                      <span
+                        key={skill}
+                        className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded"
+                      >
+                        {skill}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </div>

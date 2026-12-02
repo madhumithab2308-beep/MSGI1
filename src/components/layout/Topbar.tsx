@@ -6,30 +6,37 @@ import {
   UserPlus,
   ChevronDown,
   Menu,
-  Check,
   Briefcase,
   Users,
   Calendar,
-  Sparkles,
-  ExternalLink,
-  ShieldCheck,
   Settings,
   LogOut,
   User,
 } from 'lucide-react';
-import { AlumniProfile, JobOpportunity, AlumniEvent } from '../../types';
-import { NavTab } from './Sidebar';
+import {
+  AlumniEvent,
+  AlumniProfile,
+  JobOpportunity,
+  MessageThread,
+  NavTab,
+  NotificationItem,
+} from '../../types';
 import { MsgiLogo } from '../common/MsgiLogo';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
 interface TopbarProps {
   onOpenMobileSidebar: () => void;
   onOpenConnectModal: () => void;
   onSelectTab: (tab: NavTab) => void;
+  onOpenThread?: (threadId: string) => void;
   alumniList: AlumniProfile[];
   jobsList: JobOpportunity[];
   eventsList: AlumniEvent[];
+  messageThreads: MessageThread[];
+  notifications: NotificationItem[];
   unreadMessagesCount: number;
   unreadNotificationsCount: number;
+  onMarkNotificationRead: (id: string) => void;
   onClearNotifications: () => void;
   onLogoutClick: () => void;
   userName: string;
@@ -37,17 +44,22 @@ interface TopbarProps {
   userDeptShort: string;
   userBatch: number;
   userCompany: string;
+  isDevelopmentSession?: boolean;
 }
 
 export const Topbar: React.FC<TopbarProps> = ({
   onOpenMobileSidebar,
   onOpenConnectModal,
   onSelectTab,
+  onOpenThread,
   alumniList,
   jobsList,
   eventsList,
+  messageThreads,
+  notifications,
   unreadMessagesCount,
   unreadNotificationsCount,
+  onMarkNotificationRead,
   onClearNotifications,
   onLogoutClick,
   userName,
@@ -55,6 +67,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   userDeptShort,
   userBatch,
   userCompany,
+  isDevelopmentSession = false,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -118,37 +131,6 @@ export const Topbar: React.FC<TopbarProps> = ({
 
   const hasSearchResults =
     q.length > 0 && (matchedAlumni.length > 0 || matchedJobs.length > 0 || matchedEvents.length > 0);
-
-  const notifications = [
-    {
-      id: 'notif-1',
-      title: 'Priya Ramaswamy accepted your connection request',
-      time: '12m ago',
-      unread: true,
-      category: 'network',
-    },
-    {
-      id: 'notif-2',
-      title: 'New referral opportunity: Senior SWE at Google Cloud',
-      time: '1h ago',
-      unread: true,
-      category: 'job',
-    },
-    {
-      id: 'notif-3',
-      title: 'Your registration for MSGI Grand Alumni Reunion is confirmed',
-      time: '3h ago',
-      unread: false,
-      category: 'event',
-    },
-    {
-      id: 'notif-4',
-      title: 'Ananya Sundaram opened 5 new mentorship slots for APM prep',
-      time: '1d ago',
-      unread: false,
-      category: 'mentor',
-    },
-  ];
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
@@ -227,7 +209,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                             className="flex items-center gap-3 p-2 rounded-xl hover:bg-slate-50 cursor-pointer transition-colors"
                           >
                             <img
-                              src={alumnus.avatar}
+                              src={sanitizeAvatarUrl(alumnus.avatar, alumnus.name)}
                               alt={alumnus.name}
                               className="w-8 h-8 rounded-full object-cover border border-slate-200"
                             />
@@ -258,7 +240,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                           <div
                             key={job.id}
                             onClick={() => {
-                              onSelectTab('careers');
+                              onSelectTab(job.type === 'Internship' ? 'internships' : 'careers');
                               setIsSearchFocused(false);
                             }}
                             className="flex items-center justify-between p-2 rounded-xl hover:bg-slate-50 cursor-pointer transition-colors"
@@ -361,29 +343,37 @@ export const Topbar: React.FC<TopbarProps> = ({
                   </button>
                 </div>
 
-                <div className="space-y-2">
-                  <div
-                    onClick={() => {
-                      onSelectTab('messages');
-                      setIsMessagesPreviewOpen(false);
-                    }}
-                    className="flex items-start gap-3 p-2 rounded-xl hover:bg-slate-50 cursor-pointer"
-                  >
-                    <img
-                      src="https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=120&q=80"
-                      alt="Priya"
-                      className="w-9 h-9 rounded-full object-cover shrink-0"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex justify-between items-baseline">
-                        <span className="text-xs font-bold text-slate-800">Priya Ramaswamy</span>
-                        <span className="text-[10px] text-slate-400">10:42 AM</span>
+                <div className="space-y-2 max-h-72 overflow-y-auto">
+                  {messageThreads.slice(0, 3).map((thread) => (
+                    <div
+                      key={thread.id}
+                      onClick={() => {
+                        onOpenThread?.(thread.id);
+                        onSelectTab('messages');
+                        setIsMessagesPreviewOpen(false);
+                      }}
+                      className="flex items-start gap-3 p-2 rounded-xl hover:bg-slate-50 cursor-pointer"
+                    >
+                      <img
+                        src={sanitizeAvatarUrl(thread.alumni.avatar, thread.alumni.name)}
+                        alt={thread.alumni.name}
+                        className="w-9 h-9 rounded-full object-cover shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex justify-between items-baseline gap-2">
+                          <span className="text-xs font-bold text-slate-800 truncate">
+                            {thread.alumni.name}
+                          </span>
+                          <span className="text-[10px] text-slate-400 shrink-0">
+                            {thread.lastTimestamp}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 truncate mt-0.5">
+                          {thread.lastMessage}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-500 truncate mt-0.5">
-                        Let us connect this Saturday to review your distributed systems paper!
-                      </p>
                     </div>
-                  </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -427,7 +417,14 @@ export const Topbar: React.FC<TopbarProps> = ({
                   {notifications.map((item) => (
                     <div
                       key={item.id}
-                      className={`p-2.5 rounded-xl transition-colors ${
+                      onClick={() => {
+                        onMarkNotificationRead(item.id);
+                        if (item.targetTab) {
+                          onSelectTab(item.targetTab);
+                        }
+                        setIsNotificationsOpen(false);
+                      }}
+                      className={`p-2.5 rounded-xl transition-colors cursor-pointer ${
                         item.unread ? 'bg-blue-50/70 border border-blue-100' : 'hover:bg-slate-50'
                       }`}
                     >
@@ -443,6 +440,18 @@ export const Topbar: React.FC<TopbarProps> = ({
                     </div>
                   ))}
                 </div>
+                <div className="pt-2 mt-2 border-t border-slate-100 text-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectTab('notifications');
+                      setIsNotificationsOpen(false);
+                    }}
+                    className="text-xs font-semibold text-[#164B91] hover:underline cursor-pointer"
+                  >
+                    View all notifications
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -455,7 +464,7 @@ export const Topbar: React.FC<TopbarProps> = ({
             >
               <div className="relative">
                 <img
-                  src={userAvatar}
+                  src={sanitizeAvatarUrl(userAvatar, userName)}
                   alt={userName}
                   className="w-8 h-8 rounded-full object-cover border border-[#164B91]"
                 />
@@ -472,7 +481,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                     {userDeptShort} '{String(userBatch).slice(-2)} • {userCompany}
                   </p>
                   <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    MSGI Verified Alumni
+                    {isDevelopmentSession ? 'Dev Session Identity' : 'MSGI Verified Alumni'}
                   </span>
                 </div>
 

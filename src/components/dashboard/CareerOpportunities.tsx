@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
   Briefcase,
   MapPin,
@@ -6,12 +6,10 @@ import {
   Building,
   CheckCircle2,
   Bookmark,
-  Share2,
-  ExternalLink,
-  Sparkles,
 } from 'lucide-react';
 import { JobOpportunity } from '../../types';
 import { NavTab } from '../layout/Sidebar';
+import { sanitizeAvatarUrl, sanitizeHttpsUrl } from '../../utils/urlSanitizer';
 
 interface CareerOpportunitiesProps {
   jobs: JobOpportunity[];
@@ -103,9 +101,9 @@ export const CareerOpportunities: React.FC<CareerOpportunitiesProps> = ({
                 {/* Top: Company Logo + Badges + Save bookmark */}
                 <div className="flex items-start justify-between gap-3 mb-3">
                   <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center p-2 shadow-2xs group-hover:scale-105 transition-transform">
-                    {job.companyLogo ? (
+                    {sanitizeHttpsUrl(job.companyLogo) ? (
                       <img
-                        src={job.companyLogo}
+                        src={sanitizeHttpsUrl(job.companyLogo)}
                         alt={job.company}
                         className="w-full h-full object-contain"
                         onError={(e) => {
@@ -159,7 +157,7 @@ export const CareerOpportunities: React.FC<CareerOpportunitiesProps> = ({
                 {/* Posted by alumni badge */}
                 <div className="mt-3.5 p-2 rounded-xl bg-white border border-slate-200/80 flex items-center gap-2">
                   <img
-                    src={job.postedByAlumni.avatar}
+                    src={sanitizeAvatarUrl(job.postedByAlumni.avatar, job.postedByAlumni.name)}
                     alt={job.postedByAlumni.name}
                     className="w-6 h-6 rounded-full object-cover border border-slate-200"
                   />

@@ -1,4 +1,4 @@
-﻿import React from 'react';
+import React from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -10,7 +10,7 @@ import {
   Area,
   CartesianGrid,
 } from 'recharts';
-import { PieChart, TrendingUp, Briefcase } from 'lucide-react';
+import { TrendingUp, Briefcase } from 'lucide-react';
 import { INDUSTRY_BREAKDOWN, BATCH_GROWTH_DATA } from '../../data/mockStats';
 
 export const AnalyticsCharts: React.FC = () => {

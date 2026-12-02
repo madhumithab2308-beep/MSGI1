@@ -7,28 +7,32 @@ import {
   Sparkles,
   Award,
   GraduationCap,
-  Briefcase,
   Users,
   Image,
-  Smile,
-  Check,
 } from 'lucide-react';
 import { ActivityPost } from '../../types';
+import { sanitizeAvatarUrl, sanitizeHttpsUrl } from '../../utils/urlSanitizer';
 
 interface ActivityFeedProps {
   posts: ActivityPost[];
+  currentUserName: string;
+  currentUserAvatar: string;
   onToggleLike: (postId: string) => void;
   onAddComment: (postId: string, text: string) => void;
   onSharePost: (postId: string) => void;
   onCreatePost: (content: string) => void;
+  onFeatureNotice?: (title: string, message: string) => void;
 }
 
 export const ActivityFeed: React.FC<ActivityFeedProps> = ({
   posts,
+  currentUserName,
+  currentUserAvatar,
   onToggleLike,
   onAddComment,
   onSharePost,
   onCreatePost,
+  onFeatureNotice,
 }) => {
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [activeCommentSection, setActiveCommentSection] = useState<string | null>(null);
@@ -113,8 +117,8 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({
         <form onSubmit={handleCreatePostSubmit}>
           <div className="flex items-start gap-3">
             <img
-              src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80"
-              alt="Madhu"
+              src={sanitizeAvatarUrl(currentUserAvatar, currentUserName)}
+              alt={currentUserName}
               className="w-10 h-10 rounded-full object-cover border border-[#164B91] shrink-0"
             />
             <div className="flex-1">
@@ -128,13 +132,31 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({
 
               <div className="mt-2.5 flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs text-slate-500">
-                  <span className="flex items-center gap-1 hover:text-slate-700 cursor-pointer">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onFeatureNotice?.(
+                        'Media Upload',
+                        'Photo attachments will be backed by Firebase Storage in Phase 4.'
+                      )
+                    }
+                    className="flex items-center gap-1 hover:text-slate-700 cursor-pointer"
+                  >
                     <Image className="w-3.5 h-3.5 text-blue-600" /> Photo
-                  </span>
+                  </button>
                   <span>•</span>
-                  <span className="flex items-center gap-1 hover:text-slate-700 cursor-pointer">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onFeatureNotice?.(
+                        'Milestone Tag',
+                        'Include a milestone summary in your update above to share it with the community.'
+                      )
+                    }
+                    className="flex items-center gap-1 hover:text-slate-700 cursor-pointer"
+                  >
                     <Award className="w-3.5 h-3.5 text-[#E9B52E]" /> Milestone
-                  </span>
+                  </button>
                 </div>
 
                 <button
@@ -166,7 +188,7 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-3">
                   <img
-                    src={post.author.avatar}
+                    src={sanitizeAvatarUrl(post.author.avatar, post.author.name)}
                     alt={post.author.name}
                     className="w-11 h-11 rounded-full object-cover border border-slate-200"
                   />
@@ -207,10 +229,10 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({
               )}
 
               {/* Media Attachment */}
-              {post.mediaUrl && (
+              {sanitizeHttpsUrl(post.mediaUrl) && (
                 <div className="mt-4 rounded-xl overflow-hidden border border-slate-200 max-h-80 bg-slate-100">
                   <img
-                    src={post.mediaUrl}
+                    src={sanitizeHttpsUrl(post.mediaUrl)}
                     alt="Post attachment"
                     className="w-full h-full object-cover"
                   />
@@ -271,7 +293,7 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({
                       {post.comments.map((comment) => (
                         <div key={comment.id} className="flex items-start gap-2.5 text-xs">
                           <img
-                            src={comment.avatar}
+                            src={sanitizeAvatarUrl(comment.avatar, comment.author)}
                             alt={comment.author}
                             className="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5 border border-slate-200"
                           />
@@ -296,13 +318,13 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({
                     className="flex items-center gap-2 pt-1"
                   >
                     <img
-                      src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=80&q=80"
-                      alt="Madhu Mitha"
+                      src={sanitizeAvatarUrl(currentUserAvatar, currentUserName)}
+                      alt={currentUserName}
                       className="w-7 h-7 rounded-full object-cover shrink-0 border border-slate-200"
                     />
                     <input
                       type="text"
-                      placeholder="Write a comment as Madhu Mitha..."
+                      placeholder={`Write a comment as ${currentUserName}...`}
                       value={currentCommentText}
                       onChange={(e) =>
                         setCommentInputs({ ...commentInputs, [post.id]: e.target.value })

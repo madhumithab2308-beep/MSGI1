@@ -3,9 +3,9 @@ import {
   LayoutDashboard,
   Users,
   Globe2,
-  Share2,
   GraduationCap,
   Briefcase,
+  Laptop,
   CalendarDays,
   MessageSquare,
   Bell,
@@ -15,22 +15,13 @@ import {
   X,
   Building2,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
+import { NavTab, UserRole } from '../../types';
 import { MsgiLogo } from '../common/MsgiLogo';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
-export type NavTab =
-  | 'dashboard'
-  | 'branches'
-  | 'directory'
-  | 'map'
-  | 'networking'
-  | 'mentorship'
-  | 'careers'
-  | 'events'
-  | 'messages'
-  | 'notifications'
-  | 'profile'
-  | 'settings';
+export type { NavTab };
 
 interface SidebarProps {
   currentTab: NavTab;
@@ -38,11 +29,15 @@ interface SidebarProps {
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onLogoutClick: () => void;
+  branchesCount: number;
+  jobsCount: number;
+  internshipsCount: number;
   unreadMessagesCount: number;
   unreadNotificationsCount: number;
   userName: string;
   userAvatar: string;
   userSubtitle: string;
+  userRole: UserRole;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -51,59 +46,53 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpenMobile,
   onCloseMobile,
   onLogoutClick,
+  branchesCount,
+  jobsCount,
+  internshipsCount,
   unreadMessagesCount,
   unreadNotificationsCount,
   userName,
   userAvatar,
   userSubtitle,
+  userRole,
 }) => {
-  const navItems = [
-    { id: 'dashboard' as NavTab, label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'branches' as NavTab, label: 'MSGI Branches', icon: Building2, count: 5 },
-    { id: 'directory' as NavTab, label: 'Alumni Directory', icon: Users },
-    { id: 'map' as NavTab, label: 'Global Alumni Map', icon: Globe2 },
-    { id: 'networking' as NavTab, label: 'Networking', icon: Share2 },
-    { id: 'mentorship' as NavTab, label: 'Mentorship', icon: GraduationCap, badge: 'Active' },
-    { id: 'careers' as NavTab, label: 'Career Opportunities', icon: Briefcase, count: 64 },
-    { id: 'events' as NavTab, label: 'Events & Reunions', icon: CalendarDays, badge: 'Dec 19' },
+  const navItems: Array<{
+    id: NavTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    count?: number;
+    badge?: string;
+  }> = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'branches', label: 'MSGI Branches', icon: Building2, count: branchesCount },
+    { id: 'directory', label: 'Alumni Directory', icon: Users },
+    { id: 'map', label: 'Global Alumni Map', icon: Globe2 },
+    { id: 'mentorship', label: 'Mentorship', icon: GraduationCap, badge: 'Active' },
+    { id: 'careers', label: 'Careers', icon: Briefcase, count: jobsCount },
+    { id: 'internships', label: 'Internships', icon: Laptop, count: internshipsCount },
+    { id: 'events', label: 'Events & Reunions', icon: CalendarDays, badge: 'Dec 19' },
     {
-      id: 'messages' as NavTab,
+      id: 'messages',
       label: 'Messages',
       icon: MessageSquare,
       count: unreadMessagesCount,
     },
     {
-      id: 'notifications' as NavTab,
+      id: 'notifications',
       label: 'Notifications',
       icon: Bell,
       count: unreadNotificationsCount,
     },
-    { id: 'profile' as NavTab, label: 'My Profile', icon: UserCheck },
-    { id: 'settings' as NavTab, label: 'Settings', icon: Settings },
+    { id: 'profile', label: 'My Profile', icon: UserCheck },
+    { id: 'settings', label: 'Settings', icon: Settings },
+    ...(userRole === 'admin'
+      ? [{ id: 'admin' as NavTab, label: 'Admin Verification', icon: ShieldCheck }]
+      : []),
   ];
 
   const handleNavClick = (tabId: NavTab) => {
     onSelectTab(tabId);
     onCloseMobile();
-    const sectionMap: Record<string, string> = {
-      dashboard: 'hero-section',
-      branches: 'msgi-branches-section',
-      directory: 'recent-connections-section',
-      networking: 'recent-connections-section',
-      map: 'global-map-section',
-      mentorship: 'recommended-connections-section',
-      careers: 'careers-section',
-      events: 'events-section',
-      messages: 'activity-feed-section',
-      notifications: 'activity-feed-section',
-    };
-    const targetId = sectionMap[tabId];
-    if (targetId) {
-      const el = document.getElementById(targetId);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    }
   };
 
   return (
@@ -226,7 +215,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <div className="relative">
               <img
-                src={userAvatar}
+                src={sanitizeAvatarUrl(userAvatar, userName)}
                 alt={userName}
                 className="w-10 h-10 rounded-full object-cover border-2 border-[#E9B52E]"
               />

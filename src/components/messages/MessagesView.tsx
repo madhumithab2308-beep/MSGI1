@@ -1,26 +1,52 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
   MessageSquare,
   Search,
   Send,
-  Sparkles,
-  Phone,
   Video,
   Info,
   CheckCheck,
 } from 'lucide-react';
 import { MessageThread } from '../../types';
+import { EmptyState } from '../common/StateViews';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
 interface MessagesViewProps {
   threads: MessageThread[];
+  selectedThreadId?: string | null;
+  onSelectThread?: (threadId: string) => void;
   onSendMessage: (threadId: string, text: string) => void;
+  onActionNotice?: (title: string, message: string) => void;
 }
 
-export const MessagesView: React.FC<MessagesViewProps> = ({ threads, onSendMessage }) => {
-  const [activeThreadId, setActiveThreadId] = useState<string>(threads[0]?.id || '');
+export const MessagesView: React.FC<MessagesViewProps> = ({
+  threads,
+  selectedThreadId,
+  onSelectThread,
+  onSendMessage,
+  onActionNotice,
+}) => {
+  const [localThreadId, setLocalThreadId] = useState<string>(threads[0]?.id || '');
+  const [threadSearch, setThreadSearch] = useState('');
   const [inputText, setInputText] = useState('');
 
-  const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0];
+  const effectiveThreadId = selectedThreadId ?? localThreadId;
+  const handleSelectThread = (id: string) => {
+    setLocalThreadId(id);
+    onSelectThread?.(id);
+  };
+
+  const filteredThreads = threads.filter((t) => {
+    const q = threadSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      t.alumni.name.toLowerCase().includes(q) ||
+      t.alumni.company.toLowerCase().includes(q) ||
+      t.lastMessage.toLowerCase().includes(q)
+    );
+  });
+
+  const activeThread = threads.find((t) => t.id === effectiveThreadId) || filteredThreads[0] || threads[0];
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,6 +74,8 @@ export const MessagesView: React.FC<MessagesViewProps> = ({ threads, onSendMessa
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              value={threadSearch}
+              onChange={(e) => setThreadSearch(e.target.value)}
               placeholder="Search conversations..."
               className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-[#164B91]"
             />
@@ -56,20 +84,20 @@ export const MessagesView: React.FC<MessagesViewProps> = ({ threads, onSendMessa
 
         {/* Thread items */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-          {threads.map((thread) => {
-            const isActive = thread.id === activeThreadId;
+          {filteredThreads.map((thread) => {
+            const isActive = thread.id === activeThread?.id;
 
             return (
               <div
                 key={thread.id}
-                onClick={() => setActiveThreadId(thread.id)}
+                onClick={() => handleSelectThread(thread.id)}
                 className={`p-3.5 flex items-start gap-3 cursor-pointer transition-colors ${
                   isActive ? 'bg-white shadow-xs border-l-4 border-[#164B91]' : 'hover:bg-slate-100/70'
                 }`}
               >
                 <div className="relative shrink-0">
                   <img
-                    src={thread.alumni.avatar}
+                    src={sanitizeAvatarUrl(thread.alumni.avatar, thread.alumni.name)}
                     alt={thread.alumni.name}
                     className="w-11 h-11 rounded-full object-cover border border-slate-200"
                   />
@@ -107,7 +135,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({ threads, onSendMessa
           <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-white">
             <div className="flex items-center gap-3">
               <img
-                src={activeThread.alumni.avatar}
+                src={sanitizeAvatarUrl(activeThread.alumni.avatar, activeThread.alumni.name)}
                 alt={activeThread.alumni.name}
                 className="w-10 h-10 rounded-full object-cover border border-slate-200"
               />
@@ -121,15 +149,27 @@ export const MessagesView: React.FC<MessagesViewProps> = ({ threads, onSendMessa
 
             <div className="flex items-center gap-2">
               <button
-                onClick={() => alert(`Initiating secure alumni video call with ${activeThread.alumni.name}...`)}
-                className="p-2 text-slate-500 hover:text-[#164B91] hover:bg-slate-100 rounded-xl transition-colors"
+                type="button"
+                onClick={() =>
+                  onActionNotice?.(
+                    'Video Session',
+                    `Video call scheduling with ${activeThread.alumni.name} will be enabled in Phase 3.`
+                  )
+                }
+                className="p-2 text-slate-500 hover:text-[#164B91] hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
                 title="Start Video Call"
               >
                 <Video className="w-4 h-4" />
               </button>
               <button
-                onClick={() => alert(`Contact: ${activeThread.alumni.name} (MSGI Alumni ID: ALM-${activeThread.alumni.batch}-049)`)}
-                className="p-2 text-slate-500 hover:text-[#164B91] hover:bg-slate-100 rounded-xl transition-colors"
+                type="button"
+                onClick={() =>
+                  onActionNotice?.(
+                    activeThread.alumni.name,
+                    `${activeThread.alumni.role} @ ${activeThread.alumni.company} • ${activeThread.alumni.branchCode} ${activeThread.alumni.deptShort} '${String(activeThread.alumni.batch).slice(-2)}`
+                  )
+                }
+                className="p-2 text-slate-500 hover:text-[#164B91] hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
                 title="Alumni Info"
               >
                 <Info className="w-4 h-4" />
@@ -189,7 +229,15 @@ export const MessagesView: React.FC<MessagesViewProps> = ({ threads, onSendMessa
             </button>
           </form>
         </div>
-      ) : null}
+      ) : (
+        <div className="flex-1 flex items-center justify-center p-6">
+          <EmptyState
+            icon={<MessageSquare className="w-6 h-6" />}
+            title="No conversation selected"
+            description="Select an alumnus from the directory or conversation list to start messaging."
+          />
+        </div>
+      )}
     </div>
   );
 };

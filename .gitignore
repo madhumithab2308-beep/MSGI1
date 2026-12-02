@@ -1,1 +1,12 @@
 node_modules/
+.env
+.env.local
+.env.*.local
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+*-debug.log
+functions/node_modules/
+functions/lib/
+coverage/

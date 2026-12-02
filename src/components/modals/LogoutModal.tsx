@@ -14,9 +14,9 @@ export const LogoutModal: React.FC<LogoutModalProps> = ({
   isOpen,
   onClose,
   onConfirm,
-  userName = 'Madhu Mitha',
-  userDepartment = 'ECE',
-  userBatch = 2019,
+  userName = 'Alumni Member',
+  userDepartment = 'MSGI',
+  userBatch = 2024,
 }) => {
   if (!isOpen) return null;
 
