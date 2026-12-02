@@ -462,14 +462,14 @@ export function refreshAlumniChallengeOtp(
 
 /**
  * Step 2 Verification: Confirms the user genuinely belongs to MSGI by verifying:
- * 1) MSGI College Register Number (salted SHA-256 match)
+ * 1) MSGI Student Email Address (exact match against alumni record)
  * 2) Graduation Batch Year & Department
  * 3) 6-digit Institutional Verification OTP sent to their @alumni.msgi.edu email
  */
 export async function completeSecondVerification(
   challenge: AlumniVerificationChallenge,
   params: {
-    registerNumber: string;
+    studentEmail: string;
     graduationYear: string;
     department: string;
     otpCode: string;
@@ -486,24 +486,24 @@ export async function completeSecondVerification(
     };
   }
 
-  const cleanRoll = params.registerNumber.trim().toUpperCase();
+  const cleanEmail = params.studentEmail.trim().toLowerCase();
   const cleanYear = params.graduationYear.trim();
   const cleanDept = params.department.trim();
   const cleanOtp = params.otpCode.trim();
 
-  if (!cleanRoll || !cleanYear || !cleanDept || !cleanOtp) {
+  if (!cleanEmail || !cleanYear || !cleanDept || !cleanOtp) {
     return {
       ok: false,
       updatedChallenge: challenge,
       errorCode: 'INVALID_INPUT',
       errorMessage:
-        'Please enter your MSGI register number, graduation year, department, and 6-digit verification code.',
+        'Please enter your MSGI student email address, graduation year, department, and 6-digit verification code.',
     };
   }
 
-  const recordMatch = await verifyCollegeRecord(
+  const recordMatch = verifyCollegeRecord(
     challenge.user,
-    cleanRoll,
+    cleanEmail,
     cleanYear,
     cleanDept
   );
@@ -512,7 +512,7 @@ export async function completeSecondVerification(
     return handleStep2Failure(
       challenge,
       'ALUMNI_RECORD_MISMATCH',
-      'College alumni record mismatch. Register number, graduation year, or department does not match official MSGI records.'
+      'College alumni record mismatch. Student email address, graduation year, or department does not match official MSGI records.'
     );
   }
 
@@ -570,12 +570,12 @@ export async function completeSecondVerification(
   };
 }
 
-async function verifyCollegeRecord(
+function verifyCollegeRecord(
   user: AuthorizedUser,
-  registerNumber: string,
+  studentEmail: string,
   graduationYear: string,
   department: string
-): Promise<boolean> {
+): boolean {
   const parsedYear = Number(graduationYear);
   if (!Number.isInteger(parsedYear) || parsedYear !== user.batch) {
     return false;
@@ -583,8 +583,9 @@ async function verifyCollegeRecord(
   if (department.toLowerCase() !== user.deptShort.toLowerCase()) {
     return false;
   }
-  const candidateRollHash = await sha256Hex(`${user.recordSalt}:roll:${registerNumber}`);
-  return constantTimeEqual(candidateRollHash, user.registerNumberHash);
+  const normalizedInputEmail = studentEmail.trim().toLowerCase();
+  const normalizedUserEmail = user.email.trim().toLowerCase();
+  return constantTimeEqual(normalizedInputEmail, normalizedUserEmail);
 }
 
 function handleStep2Failure(

@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Lock,
   User,
@@ -15,7 +15,7 @@ import {
   GraduationCap,
   BadgeCheck,
   RefreshCw,
-  Building2,
+  Mail,
 } from 'lucide-react';
 import { MsgiLogo } from '../common/MsgiLogo';
 import {
@@ -55,7 +55,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
 
   // Step 2: College alumni identity verification state
   const [alumniChallenge, setAlumniChallenge] = useState<AlumniVerificationChallenge | null>(null);
-  const [registerNumber, setRegisterNumber] = useState('');
+  const [studentEmail, setStudentEmail] = useState('');
   const [graduationYear, setGraduationYear] = useState('');
   const [department, setDepartment] = useState('');
   const [alumniOtpCode, setAlumniOtpCode] = useState('');
@@ -115,7 +115,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
       if (result.ok && result.challenge) {
         setPassword('');
         setAlumniChallenge(result.challenge);
-        setRegisterNumber('');
+        setStudentEmail('');
         setGraduationYear('');
         setDepartment('');
         setAlumniOtpCode('');
@@ -142,7 +142,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
     try {
       await new Promise((resolve) => setTimeout(resolve, 300));
       const res = await completeSecondVerification(alumniChallenge, {
-        registerNumber,
+        studentEmail,
         graduationYear,
         department,
         otpCode: alumniOtpCode,
@@ -474,27 +474,27 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                   </div>
                 </div>
 
-                {/* College Register Number */}
+                {/* MSGI Student Email Address */}
                 <div>
                   <label
-                    htmlFor="verify-roll"
+                    htmlFor="verify-student-email"
                     className="block text-xs font-bold text-slate-700 mb-1.5"
                   >
-                    MSGI College Register / Roll Number
+                    MSGI Student Email Address
                   </label>
                   <div className="relative">
-                    <Building2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
-                      id="verify-roll"
-                      type="text"
+                      id="verify-student-email"
+                      type="email"
                       required
-                      value={registerNumber}
+                      value={studentEmail}
                       onChange={(e) => {
-                        setRegisterNumber(e.target.value);
+                        setStudentEmail(e.target.value);
                         if (error) setError('');
                       }}
-                      placeholder="e.g. 311515106042"
-                      className="w-full pl-10 pr-4 py-2.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
+                      placeholder="e.g. madhu.mitha@alumni.msgi.edu"
+                      className="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-900"
                     />
                   </div>
                 </div>
@@ -611,7 +611,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, sessionNot
                     </button>
                     {showDemoRecordHint && (
                       <div className="mt-1.5 p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                        Register No: <code className="font-bold">311515106042</code> &bull; Year:{' '}
+                        Student Email: <code className="font-bold">madhu.mitha@alumni.msgi.edu</code> &bull; Year:{' '}
                         <code className="font-bold">2019</code> &bull; Dept:{' '}
                         <code className="font-bold">ECE</code>
                       </div>
