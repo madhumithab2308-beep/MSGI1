@@ -1,108 +1,112 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Building2,
-  Search,
-  GraduationCap,
   Briefcase,
-  Mail,
-  Phone,
-  ExternalLink,
-  Lock,
-  UserPlus,
+  Building2,
   Check,
-  Clock,
-  MessageSquare,
-  Filter,
-  X,
-  MapPin,
-  ShieldCheck,
   ChevronRight,
+  Clock,
+  Filter,
+  GraduationCap,
+  Lock,
+  MapPin,
+  Search,
+  ShieldCheck,
+  UserPlus,
+  X,
 } from 'lucide-react';
-import { AlumniProfile, MsgiBranchCode } from '../../types';
 import { MSGI_BRANCHES } from '../../data/msgiBranches';
-import {
-  sanitizeAvatarUrl,
-  sanitizeHttpsUrl,
-  sanitizeMailtoEmail,
-} from '../../utils/urlSanitizer';
+import { directoryRepository } from '../../services/firestore/directoryRepository';
+import { MsgiBranchCode } from '../../types';
+import { ConnectionRequestDocument } from '../../types/connection';
+import { DirectoryMemberCard } from '../../types/directory';
+import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
+import { ErrorState, LoadingState } from '../common/StateViews';
+import { MemberDetailModal } from '../directory/MemberDetailModal';
 
 interface MsgiBranchesProps {
-  alumni: AlumniProfile[];
-  onToggleConnect: (alumniId: string) => void;
-  onOpenMessage: (alumni: AlumniProfile) => void;
+  currentUid: string;
+  branchCounts: Record<MsgiBranchCode, number>;
+  connectionsByPartnerUid: Record<string, ConnectionRequestDocument>;
+  onSendConnection: (member: DirectoryMemberCard) => Promise<void>;
+  onCancelConnection: (requestId: string) => Promise<void>;
+  onAcceptConnection: (requestId: string) => Promise<void>;
+  onBookMentorship?: (member: DirectoryMemberCard) => void;
 }
 
 export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
-  alumni,
-  onToggleConnect,
-  onOpenMessage,
+  currentUid,
+  branchCounts,
+  connectionsByPartnerUid,
+  onSendConnection,
+  onCancelConnection,
+  onAcceptConnection,
+  onBookMentorship,
 }) => {
   const [selectedBranchCode, setSelectedBranchCode] = useState<MsgiBranchCode>('MSEC');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedDepartment, setSelectedDepartment] = useState('All');
   const [selectedYear, setSelectedYear] = useState('All');
   const [onlyPermittedContacts, setOnlyPermittedContacts] = useState(false);
+
+  const [branchAlumni, setBranchAlumni] = useState<DirectoryMemberCard[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [selectedMember, setSelectedMember] = useState<DirectoryMemberCard | null>(null);
+  const [busyUid, setBusyUid] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
 
   const selectedBranch = useMemo(
     () => MSGI_BRANCHES.find((b) => b.code === selectedBranchCode) ?? MSGI_BRANCHES[0],
     [selectedBranchCode]
   );
 
-  // Strictly separate alumni counts per MSGI branch
-  const branchAlumniCounts = useMemo(() => {
-    const counts: Record<MsgiBranchCode, number> = {
-      MSEC: 0,
-      MSSM: 0,
-      MCW: 0,
-      IIET: 0,
-      NEST: 0,
-    };
-    for (const person of alumni) {
-      counts[person.branchCode] = (counts[person.branchCode] ?? 0) + 1;
+  const loadBranchAlumni = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    try {
+      const yearNum = selectedYear !== 'All' ? Number(selectedYear) : 'All';
+      const page = await directoryRepository.queryDirectoryPage(
+        {
+          audience: 'alumni',
+          branchCode: selectedBranchCode,
+          departmentId: selectedDepartment !== 'All' ? selectedDepartment : undefined,
+          graduationYear: typeof yearNum === 'number' && !Number.isNaN(yearNum) ? yearNum : 'All',
+          onlyPermittedContacts,
+          search: debouncedSearch || undefined,
+        },
+        9
+      );
+      setBranchAlumni(page.items);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load branch alumni.');
+      setBranchAlumni([]);
+    } finally {
+      setIsLoading(false);
     }
-    return counts;
-  }, [alumni]);
+  }, [
+    debouncedSearch,
+    onlyPermittedContacts,
+    selectedBranchCode,
+    selectedDepartment,
+    selectedYear,
+  ]);
 
-  // Alumni belonging exclusively to the currently selected MSGI branch
-  const branchAlumni = useMemo(
-    () => alumni.filter((person) => person.branchCode === selectedBranchCode),
-    [alumni, selectedBranchCode]
-  );
+  useEffect(() => {
+    void Promise.resolve().then(() => loadBranchAlumni());
+  }, [loadBranchAlumni]);
 
-  // Dynamic filter options scoped strictly to the selected branch
   const availableDepartments = useMemo(() => {
-    const set = new Set(branchAlumni.map((a) => a.department));
-    return Array.from(set).sort();
+    return Array.from(new Set(branchAlumni.map((a) => a.departmentId))).sort();
   }, [branchAlumni]);
 
   const availableYears = useMemo(() => {
-    const set = new Set(branchAlumni.map((a) => a.batch));
-    return Array.from(set).sort((a, b) => b - a);
+    return Array.from(new Set(branchAlumni.map((a) => a.graduationYear))).sort((a, b) => b - a);
   }, [branchAlumni]);
-
-  const filteredAlumni = useMemo(() => {
-    const q = searchQuery.toLowerCase().trim();
-    return branchAlumni.filter((person) => {
-      const matchesQuery =
-        !q ||
-        person.name.toLowerCase().includes(q) ||
-        person.department.toLowerCase().includes(q) ||
-        person.deptShort.toLowerCase().includes(q) ||
-        person.company.toLowerCase().includes(q) ||
-        person.role.toLowerCase().includes(q) ||
-        person.location.toLowerCase().includes(q) ||
-        String(person.batch).includes(q);
-
-      const matchesDepartment =
-        selectedDepartment === 'All' || person.department === selectedDepartment;
-      const matchesYear =
-        selectedYear === 'All' || String(person.batch) === selectedYear;
-      const matchesContactPermission =
-        !onlyPermittedContacts || person.contactPermitted;
-
-      return matchesQuery && matchesDepartment && matchesYear && matchesContactPermission;
-    });
-  }, [branchAlumni, searchQuery, selectedDepartment, selectedYear, onlyPermittedContacts]);
 
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
@@ -110,17 +114,9 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
     selectedYear !== 'All' ||
     onlyPermittedContacts;
 
-  const handleSelectBranch = (code: MsgiBranchCode) => {
-    setSelectedBranchCode(code);
-    // Reset scoped filters so branches stay cleanly isolated
-    setSearchQuery('');
-    setSelectedDepartment('All');
-    setSelectedYear('All');
-    setOnlyPermittedContacts(false);
-  };
-
   const resetFilters = () => {
     setSearchQuery('');
+    setDebouncedSearch('');
     setSelectedDepartment('All');
     setSelectedYear('All');
     setOnlyPermittedContacts(false);
@@ -131,6 +127,25 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
       id="msgi-branches-section"
       className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/90 shadow-sm space-y-6"
     >
+      <MemberDetailModal
+        key={selectedMember?.uid ?? 'closed'}
+        member={selectedMember}
+        currentUid={currentUid}
+        connection={selectedMember ? connectionsByPartnerUid[selectedMember.uid] : undefined}
+        onClose={() => setSelectedMember(null)}
+        onSendConnection={(member) => {
+          setBusyUid(member.uid);
+          void onSendConnection(member).finally(() => setBusyUid(null));
+        }}
+        onCancelConnection={(requestId) => {
+          void onCancelConnection(requestId);
+        }}
+        onAcceptConnection={(requestId) => {
+          void onAcceptConnection(requestId);
+        }}
+        onBookMentorship={onBookMentorship}
+      />
+
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
         <div>
@@ -160,7 +175,7 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
       >
         {MSGI_BRANCHES.map((branch) => {
           const isSelected = branch.code === selectedBranchCode;
-          const count = branchAlumniCounts[branch.code];
+          const count = branchCounts[branch.code] ?? 0;
 
           return (
             <button
@@ -168,7 +183,10 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
               type="button"
               role="tab"
               aria-selected={isSelected}
-              onClick={() => handleSelectBranch(branch.code)}
+              onClick={() => {
+                setSelectedBranchCode(branch.code);
+                resetFilters();
+              }}
               className={`text-left rounded-2xl p-4 border transition-all cursor-pointer flex flex-col justify-between gap-3 group ${
                 isSelected
                   ? 'bg-gradient-to-br from-[#09285C] to-[#164B91] text-white border-[#E9B52E] ring-2 ring-[#E9B52E]/50 shadow-lg shadow-[#09285C]/20'
@@ -222,18 +240,14 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
                 }`}
               >
                 <span>{isSelected ? 'Viewing Branch Alumni' : `Est. ${branch.established}`}</span>
-                <ChevronRight
-                  className={`w-3.5 h-3.5 transition-transform ${
-                    isSelected ? 'translate-x-0.5' : 'group-hover:translate-x-0.5'
-                  }`}
-                />
+                <ChevronRight className="w-3.5 h-3.5" />
               </div>
             </button>
           );
         })}
       </div>
 
-      {/* Selected Branch Banner & Search/Filter Controls */}
+      {/* Selected Branch Banner & Filter Controls */}
       <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
@@ -252,13 +266,11 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
           </div>
 
           <div className="text-xs font-bold text-[#09285C] bg-white px-3 py-1.5 rounded-xl border border-slate-200 shrink-0 self-start md:self-auto">
-            Showing {filteredAlumni.length} of {branchAlumni.length} {selectedBranch.code} Alumni
+            Showing {branchAlumni.length} verified {selectedBranch.code} Alumni
           </div>
         </div>
 
-        {/* Search & Filters Row */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 pt-2 border-t border-slate-200/70">
-          {/* Search Input */}
           <div className="relative lg:col-span-5">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -269,25 +281,14 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
               aria-label={`Search ${selectedBranch.code} alumni`}
               className="w-full pl-10 pr-8 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-800 placeholder:text-slate-400"
             />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
 
-          {/* Department Filter */}
           <div className="lg:col-span-3">
             <select
               value={selectedDepartment}
               onChange={(e) => setSelectedDepartment(e.target.value)}
               aria-label="Filter by department"
-              className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-700"
+              className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl text-slate-700"
             >
               <option value="All">All {selectedBranch.code} Departments</option>
               {availableDepartments.map((dept) => (
@@ -298,13 +299,12 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
             </select>
           </div>
 
-          {/* Graduation Year Filter */}
           <div className="lg:col-span-2">
             <select
               value={selectedYear}
               onChange={(e) => setSelectedYear(e.target.value)}
               aria-label="Filter by graduation year"
-              className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] text-slate-700"
+              className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl text-slate-700"
             >
               <option value="All">All Years</option>
               {availableYears.map((yr) => (
@@ -315,17 +315,15 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
             </select>
           </div>
 
-          {/* Contact Permitted Toggle / Reset */}
           <div className="lg:col-span-2 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setOnlyPermittedContacts(!onlyPermittedContacts)}
+              onClick={() => setOnlyPermittedContacts((v) => !v)}
               className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                 onlyPermittedContacts
                   ? 'bg-[#09285C] text-white border-[#09285C]'
                   : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
               }`}
-              title="Show only alumni who permitted contact visibility"
             >
               <Filter className="w-3.5 h-3.5" />
               <span>Contact Open</span>
@@ -336,7 +334,7 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
                 type="button"
                 onClick={resetFilters}
                 title="Reset filters"
-                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 cursor-pointer"
+                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-500 hover:text-rose-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -345,42 +343,54 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
         </div>
       </div>
 
-      {/* Alumni Profiles Grid for Selected Branch */}
-      {filteredAlumni.length > 0 ? (
+      {/* Results */}
+      {isLoading ? (
+        <LoadingState compact label={`Loading verified ${selectedBranch.code} alumni...`} />
+      ) : errorMsg ? (
+        <ErrorState
+          title="Unable to Load Branch Alumni"
+          message={errorMsg}
+          onRetry={() => void loadBranchAlumni()}
+        />
+      ) : branchAlumni.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {filteredAlumni.map((person) => {
-            const isConnected = person.connectionStatus === 'connected';
-            const isPending = person.connectionStatus === 'pending';
+          {branchAlumni.map((person) => {
+            const isSelf = person.uid === currentUid;
+            const conn = connectionsByPartnerUid[person.uid];
+            const isConnected = conn?.status === 'accepted';
+            const isPending = conn?.status === 'pending';
+            const isIncoming = isPending && conn?.receiverUid === currentUid;
+            const isBusy = busyUid === person.uid;
 
             return (
               <article
-                key={person.id}
+                key={person.uid}
                 className="rounded-2xl border border-slate-200/90 bg-white hover:border-[#164B91]/40 hover:shadow-lg transition-all p-5 flex flex-col justify-between gap-4"
               >
                 <div className="space-y-3.5">
-                  {/* Top Row: Photo, Name, Branch Pill */}
                   <div className="flex items-start gap-3.5">
                     <div className="relative shrink-0">
                       <img
-                        src={sanitizeAvatarUrl(person.avatar, person.name)}
-                        alt={person.name}
+                        src={sanitizeAvatarUrl(person.avatarUrl, person.displayName)}
+                        alt={person.displayName}
                         className="w-14 h-14 rounded-2xl object-cover border-2 border-slate-100 shadow-xs"
                       />
-                      <span
-                        title={`${person.branchCode} Verified`}
-                        className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded-md bg-[#09285C] text-[#E9B52E] text-[9px] font-bold tracking-wider border border-white"
-                      >
+                      <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded-md bg-[#09285C] text-[#E9B52E] text-[9px] font-bold tracking-wider border border-white">
                         {person.branchCode}
                       </span>
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <h4 className="text-sm font-extrabold text-slate-900 truncate">
-                        {person.name}
-                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMember(person)}
+                        className="text-left text-sm font-extrabold text-slate-900 hover:text-[#164B91] truncate block cursor-pointer"
+                      >
+                        {person.displayName}
+                      </button>
                       <p className="text-xs font-semibold text-[#164B91] flex items-center gap-1 mt-0.5">
                         <Briefcase className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{person.role}</span>
+                        <span className="truncate">{person.currentRole}</span>
                       </p>
                       <p className="text-xs text-slate-600 font-medium truncate">
                         {person.company}
@@ -388,106 +398,90 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
                     </div>
                   </div>
 
-                  {/* Department, Graduation Year & Location */}
                   <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-500 flex items-center gap-1.5 min-w-0">
                         <GraduationCap className="w-3.5 h-3.5 text-[#09285C] shrink-0" />
                         <span className="truncate font-medium text-slate-700">
-                          {person.department}
+                          {person.departmentId}
                         </span>
                       </span>
                       <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200/80 font-bold text-[11px] shrink-0">
-                        Class of {person.batch}
+                        Class of {person.graduationYear}
                       </span>
                     </div>
-
                     <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                       <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span className="truncate">{person.location}</span>
                     </div>
                   </div>
 
-                  {/* Contact Details (Only Where Permitted) */}
-                  {person.contactPermitted ? (
-                    <div className="rounded-xl bg-emerald-50/60 border border-emerald-200/80 p-3 space-y-1.5 text-xs">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">
-                        Permitted Contact Details
-                      </div>
-                      {sanitizeMailtoEmail(person.email) && (
-                        <a
-                          href={`mailto:${sanitizeMailtoEmail(person.email)}`}
-                          className="flex items-center gap-1.5 text-slate-700 hover:text-[#164B91] truncate"
-                        >
-                          <Mail className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                          <span className="truncate">{person.email}</span>
-                        </a>
-                      )}
-                      {person.phone && (
-                        <div className="flex items-center gap-1.5 text-slate-700">
-                          <Phone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                          <span>{person.phone}</span>
-                        </div>
-                      )}
-                      {sanitizeHttpsUrl(person.linkedinUrl) && (
-                        <a
-                          href={sanitizeHttpsUrl(person.linkedinUrl)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex items-center gap-1.5 text-[#164B91] hover:underline truncate"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">LinkedIn Profile</span>
-                        </a>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 flex items-center gap-2 text-[11px] text-slate-500">
-                      <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>Contact details restricted by alumni privacy preference</span>
-                    </div>
-                  )}
+                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 flex items-center gap-2 text-[11px] text-slate-600">
+                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>
+                      {person.contactPermitted
+                        ? 'Contact sharing enabled — open profile to view permitted details'
+                        : 'Contact details restricted by alumni privacy preference'}
+                    </span>
+                  </div>
                 </div>
 
-                {/* Card Actions */}
                 <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
                   <button
                     type="button"
-                    onClick={() => onToggleConnect(person.id)}
-                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                      isConnected
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : isPending
-                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                          : 'bg-[#09285C] hover:bg-[#164B91] text-white'
-                    }`}
+                    onClick={() => setSelectedMember(person)}
+                    className="py-2 px-3 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer"
                   >
-                    {isConnected ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Connected</span>
-                      </>
-                    ) : isPending ? (
-                      <>
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>Pending</span>
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="w-3.5 h-3.5 text-[#E9B52E]" />
-                        <span>Connect</span>
-                      </>
-                    )}
+                    Details
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => onOpenMessage(person)}
-                    className="py-2 px-3 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5 text-[#164B91]" />
-                    <span>Message</span>
-                  </button>
+                  {!isSelf && (
+                    <button
+                      type="button"
+                      disabled={isBusy || isConnected}
+                      onClick={() => {
+                        setBusyUid(person.uid);
+                        if (isIncoming && conn) {
+                          void onAcceptConnection(conn.requestId).finally(() => setBusyUid(null));
+                        } else if (isPending && conn) {
+                          void onCancelConnection(conn.requestId).finally(() => setBusyUid(null));
+                        } else if (!isConnected) {
+                          void onSendConnection(person).finally(() => setBusyUid(null));
+                        }
+                      }}
+                      className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-75 ${
+                        isConnected
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : isIncoming
+                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            : isPending
+                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                              : 'bg-[#09285C] hover:bg-[#164B91] text-white'
+                      }`}
+                    >
+                      {isConnected ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Connected</span>
+                        </>
+                      ) : isIncoming ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Accept</span>
+                        </>
+                      ) : isPending ? (
+                        <>
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Cancel Pending</span>
+                        </>
+                      ) : (
+                        <>
+                          <UserPlus className="w-3.5 h-3.5 text-[#E9B52E]" />
+                          <span>{isBusy ? 'Sending...' : 'Connect'}</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </article>
             );
@@ -496,10 +490,10 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
       ) : (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 py-10 px-4 text-center space-y-2">
           <p className="text-sm font-bold text-slate-700">
-            No {selectedBranch.code} alumni matched your search or filters
+            No verified {selectedBranch.code} alumni matched your search or filters
           </p>
           <p className="text-xs text-slate-500">
-            Try clearing your search query or selecting a different department or graduation year.
+            Verified alumni profiles from {selectedBranch.code} will appear here automatically.
           </p>
           {hasActiveFilters && (
             <button

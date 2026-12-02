@@ -110,3 +110,34 @@ export const rosterRecordSchema = z.object({
 export const importInstitutionalRosterSchema = z.object({
   records: z.array(rosterRecordSchema).min(1).max(200),
 });
+
+export const sendConnectionRequestSchema = z.object({
+  receiverUid: z.string().trim().min(4).max(128),
+  message: z.string().trim().max(500).optional().default(''),
+});
+
+export const respondToConnectionRequestSchema = z.object({
+  requestId: z.string().trim().min(4).max(260),
+  decision: z.enum(['accept', 'reject']),
+});
+
+export const cancelConnectionRequestSchema = z.object({
+  requestId: z.string().trim().min(4).max(260),
+});
+
+export const submitMentorshipRequestSchema = z.object({
+  mentorUid: z.string().trim().min(4).max(128),
+  topic: z.string().trim().min(2).max(120),
+  preferredFormat: z.enum(['1:1 Video', 'Career Review', 'Mock Interview', 'Async Q&A']),
+  message: z.string().trim().min(5).max(600),
+});
+
+export const respondToMentorshipRequestSchema = z.object({
+  requestId: z.string().trim().min(4).max(260),
+  decision: z.enum(['accept', 'reject', 'complete']),
+  responseNote: z.string().trim().max(500).optional(),
+});
+
+export const cancelMentorshipRequestSchema = z.object({
+  requestId: z.string().trim().min(4).max(260),
+});

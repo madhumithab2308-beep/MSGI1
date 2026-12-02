@@ -1,28 +1,27 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Briefcase, CalendarDays, Globe2, MessageSquare } from 'lucide-react';
 import { Sidebar } from '../layout/Sidebar';
 import { Topbar } from '../layout/Topbar';
 import { ErrorBoundary } from '../common/ErrorBoundary';
-import { LoadingState, ErrorState } from '../common/StateViews';
+import { EmptyState, ErrorState, LoadingState } from '../common/StateViews';
 import { DashboardView } from '../dashboard/DashboardView';
 import { MsgiBranches } from '../dashboard/MsgiBranches';
 import { LogoutModal } from '../modals/LogoutModal';
 import { ConnectModal } from '../modals/ConnectModal';
-import { JobApplyModal } from '../modals/JobApplyModal';
-import { EventRegisterModal } from '../modals/EventRegisterModal';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigation } from '../../hooks/useNavigation';
 import { MSGI_BRANCHES } from '../../data/msgiBranches';
 import {
-  ActivityPost,
-  AlumniEvent,
-  AlumniProfile,
-  DirectMessage,
-  JobOpportunity,
-  MessageThread,
-  NotificationItem,
-  ToastMessage,
-} from '../../types';
+  connectionRepository,
+  dashboardRepository,
+  DashboardNetworkSummary,
+  mentorshipRepository,
+} from '../../services/firestore';
+import { AlumniProfile, NotificationItem, ToastMessage } from '../../types';
 import { PortalIdentity } from '../../types/auth';
+import { ConnectionRequestDocument } from '../../types/connection';
+import { DirectoryMemberCard } from '../../types/directory';
+import { MentorshipRequestDocument } from '../../types/mentorship';
 
 const AlumniDirectoryView = lazy(() =>
   import('../directory/AlumniDirectoryView').then((mod) => ({
@@ -34,15 +33,6 @@ const MentorshipView = lazy(() =>
     default: mod.MentorshipView,
   }))
 );
-const CareersView = lazy(() =>
-  import('../careers/CareersView').then((mod) => ({ default: mod.CareersView }))
-);
-const EventsView = lazy(() =>
-  import('../events/EventsView').then((mod) => ({ default: mod.EventsView }))
-);
-const MessagesView = lazy(() =>
-  import('../messages/MessagesView').then((mod) => ({ default: mod.MessagesView }))
-);
 const ProfileView = lazy(() =>
   import('../profile/ProfileView').then((mod) => ({ default: mod.ProfileView }))
 );
@@ -52,11 +42,6 @@ const SettingsView = lazy(() =>
 const NotificationsView = lazy(() =>
   import('../notifications/NotificationsView').then((mod) => ({
     default: mod.NotificationsView,
-  }))
-);
-const GlobalAlumniMap = lazy(() =>
-  import('../dashboard/GlobalAlumniMap').then((mod) => ({
-    default: mod.GlobalAlumniMap,
   }))
 );
 const AdminVerificationView = lazy(() =>
@@ -79,7 +64,7 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
   const {
     isEmailVerified,
     refreshClaims,
-    updateBio,
+    refreshIdentity,
     toggleMentorAvailability,
     toggleContactPermission,
   } = useAuth();
@@ -88,289 +73,224 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
-  const [selectedJobForApply, setSelectedJobForApply] = useState<JobOpportunity | null>(null);
-  const [selectedEventForRegister, setSelectedEventForRegister] = useState<AlumniEvent | null>(
-    null
-  );
+  const [preselectedMentor, setPreselectedMentor] = useState<DirectoryMemberCard | null>(null);
 
-  // Temporary Phase 1+ demo preview datasets loaded dynamically ONLY after verification.
-  const [alumniList, setAlumniList] = useState<AlumniProfile[]>([]);
-  const [jobsList, setJobsList] = useState<JobOpportunity[]>([]);
-  const [eventsList, setEventsList] = useState<AlumniEvent[]>([]);
-  const [postsList, setPostsList] = useState<ActivityPost[]>([]);
-  const [messageThreads, setMessageThreads] = useState<MessageThread[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardNetworkSummary | null>(null);
+  const [isLoadingSummary, setIsLoadingSummary] = useState(true);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+
+  const [connectionRequests, setConnectionRequests] = useState<ConnectionRequestDocument[]>([]);
+  const [mentorshipRequests, setMentorshipRequests] = useState<MentorshipRequestDocument[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
+  const loadSummary = useCallback(async () => {
+    setIsLoadingSummary(true);
+    setSummaryError(null);
+    try {
+      const summary = await dashboardRepository.loadNetworkSummary(identity);
+      setDashboardSummary(summary);
+    } catch (err) {
+      setSummaryError(
+        err instanceof Error ? err.message : 'Unable to load verified network summary.'
+      );
+    } finally {
+      setIsLoadingSummary(false);
+    }
+  }, [identity]);
+
   useEffect(() => {
-    let active = true;
-    void Promise.all([
-      import('../../data/mockAlumni'),
-      import('../../data/mockJobs'),
-      import('../../data/mockEvents'),
-      import('../../data/mockPosts'),
-      import('../../data/mockMessages'),
-    ]).then(([alumniMod, jobsMod, eventsMod, postsMod, messagesMod]) => {
-      if (!active) return;
-      setAlumniList(alumniMod.MOCK_ALUMNI);
-      setJobsList(jobsMod.MOCK_JOBS);
-      setEventsList(eventsMod.MOCK_EVENTS);
-      setPostsList(postsMod.MOCK_POSTS);
-      setMessageThreads(messagesMod.MOCK_MESSAGE_THREADS);
-      setActiveThreadId((prev) => prev ?? messagesMod.MOCK_MESSAGE_THREADS[0]?.id ?? null);
-      setNotifications([
-        {
-          id: 'notif-1',
-          title: 'Welcome to the verified MSGI One network',
-          time: 'Just now',
-          unread: true,
-          category: 'network',
-          targetTab: 'directory',
-        },
-        {
-          id: 'notif-2',
-          title: 'Explore verified alumni career referrals & opportunities',
-          time: '1h ago',
-          unread: false,
-          category: 'job',
-          targetTab: 'careers',
-        },
-        {
-          id: 'notif-3',
-          title: 'MSGI Grand Annual Alumni Reunion 2026 schedule available',
-          time: '3h ago',
-          unread: false,
-          category: 'event',
-          targetTab: 'events',
-        },
-      ]);
-    });
+    void Promise.resolve().then(() => loadSummary());
+  }, [loadSummary]);
+
+  // Real-time listeners for connections, mentorship requests, and notifications (unsubscribed on unmount)
+  useEffect(() => {
+    const unsubConnections = connectionRepository.subscribeConnectionRequests(
+      identity.uid,
+      setConnectionRequests,
+      (errMsg) => onAddToast('Connections Sync Notice', errMsg, 'warning')
+    );
+
+    const unsubMentorship = mentorshipRepository.subscribeMentorshipRequests(
+      identity.uid,
+      setMentorshipRequests,
+      (errMsg) => onAddToast('Mentorship Sync Notice', errMsg, 'warning')
+    );
+
+    const unsubNotifications = dashboardRepository.subscribeNotifications(
+      identity.uid,
+      setNotifications,
+      () => undefined
+    );
+
     return () => {
-      active = false;
+      unsubConnections();
+      unsubMentorship();
+      unsubNotifications();
     };
-  }, []);
+  }, [identity.uid, onAddToast]);
 
-  const unreadMessagesCount = messageThreads.reduce((sum, t) => sum + t.unreadCount, 0);
+  const { connectionsByPartnerUid, existingPartnerUids } = useMemo(() => {
+    const map: Record<string, ConnectionRequestDocument> = {};
+    const partnerSet = new Set<string>();
+    for (const req of connectionRequests) {
+      const partnerUid = req.senderUid === identity.uid ? req.receiverUid : req.senderUid;
+      map[partnerUid] = req;
+      if (req.status === 'pending' || req.status === 'accepted') {
+        partnerSet.add(partnerUid);
+      }
+    }
+    return { connectionsByPartnerUid: map, existingPartnerUids: partnerSet };
+  }, [connectionRequests, identity.uid]);
+
+  const topbarAlumniSuggestions: AlumniProfile[] = useMemo(() => {
+    return (dashboardSummary?.suggestedProfiles ?? []).map((m) => ({
+      id: m.uid,
+      name: m.displayName,
+      headline: m.headline,
+      branchCode: m.branchCode,
+      branchName: m.branchName,
+      batch: m.graduationYear,
+      department: m.departmentId,
+      deptShort: m.departmentId,
+      role: m.currentRole,
+      company: m.company,
+      location: m.location,
+      country: m.country,
+      avatar: m.avatarUrl,
+      bio: m.bio,
+      skills: m.skills,
+      isMentor: m.isMentor,
+      mentorTopics: m.mentorTopics,
+      connectionStatus:
+        connectionsByPartnerUid[m.uid]?.status === 'accepted'
+          ? 'connected'
+          : connectionsByPartnerUid[m.uid]?.status === 'pending'
+            ? 'pending'
+            : 'none',
+      mutualConnections: 0,
+      contactPermitted: m.contactPermitted,
+    }));
+  }, [connectionsByPartnerUid, dashboardSummary?.suggestedProfiles]);
+
   const unreadNotificationsCount = notifications.filter((n) => n.unread).length;
-  const jobsCount = jobsList.filter((j) => j.type !== 'Internship').length;
-  const internshipsCount = jobsList.filter((j) => j.type === 'Internship').length;
 
-  const handleToggleConnect = (alumniId: string) => {
-    setAlumniList((prev) =>
-      prev.map((alumnus) => {
-        if (alumnus.id === alumniId) {
-          const nextStatus = alumnus.connectionStatus === 'none' ? 'pending' : 'none';
-          onAddToast(
-            nextStatus === 'pending' ? 'Connection Request Sent' : 'Request Withdrawn',
-            `${alumnus.name} (${alumnus.company})`,
-            nextStatus === 'pending' ? 'success' : 'info'
-          );
-          return { ...alumnus, connectionStatus: nextStatus };
-        }
-        return alumnus;
-      })
-    );
-  };
+  const handleSendConnection = useCallback(
+    async (member: DirectoryMemberCard) => {
+      try {
+        await connectionRepository.sendConnectionRequest({
+          receiverUid: member.uid,
+          message: `Hi ${member.displayName}, would love to connect on MSGI One!`,
+        });
+        onAddToast(
+          'Connection Request Sent',
+          `Request sent to ${member.displayName}.`,
+          'success'
+        );
+      } catch (err) {
+        onAddToast(
+          'Connection Failed',
+          err instanceof Error ? err.message : 'Unable to send connection request.',
+          'warning'
+        );
+      }
+    },
+    [onAddToast]
+  );
 
-  const handleSendConnectModalRequest = (targetName: string, _note: string) => {
-    let matched = false;
-    setAlumniList((prev) =>
-      prev.map((alumnus) => {
-        if (alumnus.name === targetName && alumnus.connectionStatus === 'none') {
-          matched = true;
-          return { ...alumnus, connectionStatus: 'pending' };
-        }
-        return alumnus;
-      })
-    );
-    onAddToast(
-      'Connection Request Sent',
-      matched
-        ? `Sent connection request to ${targetName}.`
-        : `Invitation prepared for ${targetName}.`,
-      'success'
-    );
-  };
+  const handleSendModalConnection = useCallback(
+    async (receiverUid: string, receiverName: string, note: string) => {
+      await connectionRepository.sendConnectionRequest({
+        receiverUid,
+        message: note,
+      });
+      onAddToast('Connection Request Sent', `Request sent to ${receiverName}.`, 'success');
+    },
+    [onAddToast]
+  );
 
-  const handleOpenMessage = (alumni: AlumniProfile) => {
-    const existing = messageThreads.find((t) => t.alumni.id === alumni.id);
-    if (existing) {
-      setActiveThreadId(existing.id);
-      setMessageThreads((prev) =>
-        prev.map((t) => (t.id === existing.id ? { ...t, unreadCount: 0 } : t))
+  const handleAcceptConnection = useCallback(
+    async (requestId: string) => {
+      try {
+        await connectionRepository.respondToConnectionRequest({
+          requestId,
+          decision: 'accept',
+        });
+        onAddToast('Connection Accepted', 'You are now connected on MSGI One.', 'success');
+      } catch (err) {
+        onAddToast(
+          'Accept Failed',
+          err instanceof Error ? err.message : 'Unable to accept request.',
+          'warning'
+        );
+      }
+    },
+    [onAddToast]
+  );
+
+  const handleRejectConnection = useCallback(
+    async (requestId: string) => {
+      try {
+        await connectionRepository.respondToConnectionRequest({
+          requestId,
+          decision: 'reject',
+        });
+        onAddToast('Request Declined', 'Connection request declined.', 'info');
+      } catch (err) {
+        onAddToast(
+          'Decline Failed',
+          err instanceof Error ? err.message : 'Unable to decline request.',
+          'warning'
+        );
+      }
+    },
+    [onAddToast]
+  );
+
+  const handleCancelConnection = useCallback(
+    async (requestId: string) => {
+      try {
+        await connectionRepository.cancelConnectionRequest({ requestId });
+        onAddToast('Request Cancelled', 'Your pending connection request was cancelled.', 'info');
+      } catch (err) {
+        onAddToast(
+          'Cancel Failed',
+          err instanceof Error ? err.message : 'Unable to cancel request.',
+          'warning'
+        );
+      }
+    },
+    [onAddToast]
+  );
+
+  const handleBookMentorshipFromDirectory = useCallback(
+    (member: DirectoryMemberCard) => {
+      setPreselectedMentor(member);
+      navigate('mentorship');
+    },
+    [navigate]
+  );
+
+  const handleMarkNotificationRead = useCallback(
+    (notifId: string) => {
+      void dashboardRepository.markNotificationRead(notifId).catch(() => undefined);
+    },
+    []
+  );
+
+  const handleClearNotifications = useCallback(() => {
+    void dashboardRepository
+      .markAllNotificationsRead(identity.uid)
+      .then(() => onAddToast('Notifications Cleared', 'All alerts marked as read.', 'info'))
+      .catch((err) =>
+        onAddToast(
+          'Update Failed',
+          err instanceof Error ? err.message : 'Unable to mark notifications read.',
+          'warning'
+        )
       );
-    } else {
-      const newThread: MessageThread = {
-        id: `thread-${alumni.id}`,
-        alumni,
-        lastMessage: `Started conversation with ${alumni.name}`,
-        lastTimestamp: 'Just now',
-        unreadCount: 0,
-        messages: [],
-      };
-      setMessageThreads((prev) => [newThread, ...prev]);
-      setActiveThreadId(newThread.id);
-    }
-    navigate('messages');
-  };
+  }, [identity.uid, onAddToast]);
 
-  const handleSendDirectMessage = (threadId: string, text: string) => {
-    const newMsg: DirectMessage = {
-      id: `msg-${Date.now()}`,
-      senderId: identity.uid,
-      text,
-      timestamp: 'Just now',
-      isSelf: true,
-    };
-    setMessageThreads((prev) =>
-      prev.map((thread) =>
-        thread.id === threadId
-          ? {
-              ...thread,
-              lastMessage: text,
-              lastTimestamp: 'Just now',
-              unreadCount: 0,
-              messages: [...thread.messages, newMsg],
-            }
-          : thread
-      )
-    );
-  };
-
-  const handleSubmitJobApplication = (jobId: string, _note: string) => {
-    const targetJob = jobsList.find((j) => j.id === jobId);
-    setJobsList((prev) =>
-      prev.map((j) =>
-        j.id === jobId ? { ...j, isApplied: true, applicantsCount: j.applicantsCount + 1 } : j
-      )
-    );
-    if (targetJob) {
-      onAddToast(
-        'Referral Application Submitted',
-        `Applied for ${targetJob.title} at ${targetJob.company}`,
-        'success'
-      );
-    }
-  };
-
-  const handleToggleSaveJob = (jobId: string) => {
-    setJobsList((prev) =>
-      prev.map((j) => {
-        if (j.id === jobId) {
-          const newState = !j.isSaved;
-          onAddToast(newState ? 'Saved Opportunity' : 'Removed Bookmark', j.title, 'info');
-          return { ...j, isSaved: newState };
-        }
-        return j;
-      })
-    );
-  };
-
-  const handleConfirmEventRegistration = (eventId: string, _guestCount: number) => {
-    const targetEvent = eventsList.find((e) => e.id === eventId);
-    setEventsList((prev) =>
-      prev.map((e) =>
-        e.id === eventId && !e.isRegistered
-          ? { ...e, isRegistered: true, attendeesCount: e.attendeesCount + 1 }
-          : e
-      )
-    );
-    if (targetEvent) {
-      onAddToast(
-        'Event Registration Confirmed!',
-        `Pass generated for ${targetEvent.title}`,
-        'success'
-      );
-    }
-  };
-
-  const handleToggleLike = (postId: string) => {
-    setPostsList((prev) =>
-      prev.map((p) => {
-        if (p.id === postId) {
-          const isLiked = !p.isLiked;
-          return {
-            ...p,
-            isLiked,
-            likes: isLiked ? p.likes + 1 : p.likes - 1,
-          };
-        }
-        return p;
-      })
-    );
-  };
-
-  const handleAddComment = (postId: string, text: string) => {
-    const newComment = {
-      id: Date.now().toString(),
-      author: identity.displayName,
-      avatar: identity.avatar,
-      role: `${identity.role} @ ${identity.company}`,
-      text,
-      timestamp: 'Just now',
-    };
-
-    setPostsList((prev) =>
-      prev.map((p) =>
-        p.id === postId ? { ...p, comments: [...p.comments, newComment] } : p
-      )
-    );
-    onAddToast('Comment Posted', 'Your reply has been added to the discussion.', 'info');
-  };
-
-  const handleSharePost = (postId: string) => {
-    setPostsList((prev) =>
-      prev.map((p) => (p.id === postId ? { ...p, shares: p.shares + 1 } : p))
-    );
-    onAddToast('Link Copied!', 'Post URL copied to clipboard.', 'info');
-  };
-
-  const handleCreatePost = (content: string) => {
-    const newPost: ActivityPost = {
-      id: `post-${Date.now()}`,
-      author: {
-        id: identity.uid,
-        name: identity.displayName,
-        role: identity.role,
-        company: identity.company,
-        batch: identity.batch,
-        department: identity.deptShort,
-        avatar: identity.avatar,
-      },
-      timestamp: 'Just now',
-      category: 'achievement',
-      content,
-      tags: ['#MSGIAlumni', '#Networking', '#MeenakshiFamily'],
-      likes: 1,
-      isLiked: true,
-      comments: [],
-      shares: 0,
-    };
-
-    setPostsList((prev) => [newPost, ...prev]);
-    onAddToast('Post Published!', 'Your update is now live on the MSGI Community Feed.', 'success');
-  };
-
-  const handleMarkNotificationRead = (notifId: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === notifId ? { ...n, unread: false } : n))
-    );
-  };
-
-  const handleClearNotifications = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
-    onAddToast('Notifications Cleared', 'All alerts marked as read.', 'info');
-  };
-
-  const handleBookMentorship = (mentor: AlumniProfile) => {
-    onAddToast(
-      'Mentorship Request Queued',
-      `Session request prepared for ${mentor.name} (${mentor.company}).`,
-      'success'
-    );
-  };
-
-  const handleToggleMentorRole = async () => {
+  const handleToggleMentorRole = useCallback(async () => {
     try {
       const nextState = await toggleMentorAvailability();
       onAddToast(
@@ -387,9 +307,9 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
         'warning'
       );
     }
-  };
+  }, [onAddToast, toggleMentorAvailability]);
 
-  const handleToggleContactVisibility = async () => {
+  const handleToggleContactVisibility = useCallback(async () => {
     try {
       const nextState = await toggleContactPermission();
       onAddToast(
@@ -406,7 +326,7 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
         'warning'
       );
     }
-  };
+  }, [onAddToast, toggleContactPermission]);
 
   const batchShort = String(identity.batch).slice(-2);
 
@@ -416,96 +336,105 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
         return (
           <DashboardView
             identity={identity}
-            alumniList={alumniList}
-            jobsList={jobsList}
-            eventsList={eventsList}
-            postsList={postsList}
+            summary={dashboardSummary}
+            isLoadingSummary={isLoadingSummary}
+            summaryError={summaryError}
+            onRetrySummary={() => void loadSummary()}
+            connectionRequests={connectionRequests}
+            mentorshipRequests={mentorshipRequests}
+            connectionsByPartnerUid={connectionsByPartnerUid}
             onSelectTab={navigate}
-            onToggleConnect={handleToggleConnect}
-            onOpenMessage={handleOpenMessage}
-            onApplyClick={setSelectedJobForApply}
-            onToggleSaveJob={handleToggleSaveJob}
-            onRegisterClick={setSelectedEventForRegister}
-            onToggleLike={handleToggleLike}
-            onAddComment={handleAddComment}
-            onSharePost={handleSharePost}
-            onCreatePost={handleCreatePost}
-            onFeatureNotice={(title, msg) => onAddToast(title, msg, 'info')}
+            onSendConnection={handleSendConnection}
+            onAcceptConnection={handleAcceptConnection}
+            onRejectConnection={handleRejectConnection}
+            onCancelConnection={handleCancelConnection}
+            onBookMentorship={handleBookMentorshipFromDirectory}
           />
         );
       case 'branches':
         return (
           <MsgiBranches
-            alumni={alumniList}
-            onToggleConnect={handleToggleConnect}
-            onOpenMessage={handleOpenMessage}
+            currentUid={identity.uid}
+            branchCounts={
+              dashboardSummary?.branchCounts ?? {
+                MSEC: 0,
+                MSSM: 0,
+                MCW: 0,
+                IIET: 0,
+                NEST: 0,
+              }
+            }
+            connectionsByPartnerUid={connectionsByPartnerUid}
+            onSendConnection={handleSendConnection}
+            onAcceptConnection={handleAcceptConnection}
+            onCancelConnection={handleCancelConnection}
+            onBookMentorship={handleBookMentorshipFromDirectory}
           />
         );
       case 'directory':
         return (
           <AlumniDirectoryView
-            alumniList={alumniList}
-            onToggleConnect={handleToggleConnect}
-            onOpenMessage={handleOpenMessage}
+            currentUid={identity.uid}
+            connectionsByPartnerUid={connectionsByPartnerUid}
+            onSendConnection={handleSendConnection}
+            onCancelConnection={handleCancelConnection}
+            onAcceptConnection={handleAcceptConnection}
+            onRejectConnection={handleRejectConnection}
+            onBookMentorship={handleBookMentorshipFromDirectory}
           />
         );
-      case 'map':
-        return <GlobalAlumniMap />;
       case 'mentorship':
         return (
           <MentorshipView
-            mentors={alumniList}
+            currentUid={identity.uid}
             canRegisterAsMentor={identity.userRole === 'alumni' || identity.userRole === 'admin'}
-            onBookSession={handleBookMentorship}
-            onRegisterMentor={() => void handleToggleMentorRole()}
+            isCurrentUserMentor={identity.isMentor}
+            mentorshipRequests={mentorshipRequests}
+            onToggleMentorAvailability={handleToggleMentorRole}
+            onNotice={onAddToast}
+            preselectedMentor={preselectedMentor}
+            onClearPreselectedMentor={() => setPreselectedMentor(null)}
+          />
+        );
+      case 'map':
+        return (
+          <EmptyState
+            icon={<Globe2 className="w-6 h-6" />}
+            title="Global Chapter Map Coming in Phase 3"
+            description="Geographic clustering across verified profiles will launch in Phase 3 once location indexing is enabled. Use the Verified Member Directory to filter members by location right now."
+            actionLabel="Open Verified Directory"
+            onAction={() => navigate('directory')}
           />
         );
       case 'careers':
-        return (
-          <CareersView
-            jobs={jobsList}
-            opportunityMode="jobs"
-            canPostOpportunity={identity.userRole === 'alumni' || identity.userRole === 'admin'}
-            onApplyClick={setSelectedJobForApply}
-            onToggleSave={handleToggleSaveJob}
-            onPostOpportunityClick={() =>
-              onAddToast(
-                'Alumni Opportunity Posting',
-                'Job creation will persist to Cloud Firestore in Phase 3.',
-                'info'
-              )
-            }
-          />
-        );
       case 'internships':
         return (
-          <CareersView
-            jobs={jobsList}
-            opportunityMode="internships"
-            canPostOpportunity={identity.userRole === 'alumni' || identity.userRole === 'admin'}
-            onApplyClick={setSelectedJobForApply}
-            onToggleSave={handleToggleSaveJob}
-            onPostOpportunityClick={() =>
-              onAddToast(
-                'Internship Posting',
-                'Student internship creation will persist to Cloud Firestore in Phase 3.',
-                'info'
-              )
-            }
+          <EmptyState
+            icon={<Briefcase className="w-6 h-6" />}
+            title="Careers & Internships Board Launching in Phase 3"
+            description="Verified job and internship referral postings will go live in Phase 3. Connect directly with alumni mentors in the Directory for career guidance today."
+            actionLabel="Explore Mentorship"
+            onAction={() => navigate('mentorship')}
           />
         );
       case 'events':
         return (
-          <EventsView events={eventsList} onRegisterClick={setSelectedEventForRegister} />
+          <EmptyState
+            icon={<CalendarDays className="w-6 h-6" />}
+            title="Alumni Events & RSVPs Launching in Phase 3"
+            description="No upcoming MSGI events are published in Firestore yet. Chapter reunions and registration workflows will arrive in Phase 3."
+            actionLabel="Return to Dashboard"
+            onAction={() => navigate('dashboard')}
+          />
         );
       case 'messages':
         return (
-          <MessagesView
-            threads={messageThreads}
-            selectedThreadId={activeThreadId}
-            onSelectThread={setActiveThreadId}
-            onSendMessage={handleSendDirectMessage}
-            onActionNotice={(title, msg) => onAddToast(title, msg, 'info')}
+          <EmptyState
+            icon={<MessageSquare className="w-6 h-6" />}
+            title="Direct Messaging Launching in Phase 3"
+            description="End-to-end member conversations between accepted connections will be introduced in Phase 3. Manage your connection and mentorship requests from the Dashboard or Mentorship tab."
+            actionLabel="View My Connections"
+            onAction={() => navigate('dashboard')}
           />
         );
       case 'notifications':
@@ -521,18 +450,12 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
         return (
           <ProfileView
             identity={identity}
-            onUpdateBio={(bio) => {
-              void updateBio(bio)
-                .then(() => onAddToast('Profile Updated', 'Profile bio saved.', 'success'))
-                .catch((err) =>
-                  onAddToast(
-                    'Save Failed',
-                    err instanceof Error ? err.message : 'Unable to save bio.',
-                    'warning'
-                  )
-                );
+            onProfileSaved={async () => {
+              await refreshIdentity();
+              await loadSummary();
             }}
-            onToggleMentorship={() => void handleToggleMentorRole()}
+            onToggleMentorship={handleToggleMentorRole}
+            onNotice={onAddToast}
           />
         );
       case 'settings':
@@ -584,25 +507,10 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
 
       <ConnectModal
         isOpen={isConnectModalOpen}
+        currentUid={identity.uid}
+        existingPartnerUids={existingPartnerUids}
         onClose={() => setIsConnectModalOpen(false)}
-        alumniList={alumniList.filter((a) => a.id !== identity.uid)}
-        onSendRequest={handleSendConnectModalRequest}
-      />
-
-      <JobApplyModal
-        key={selectedJobForApply?.id ?? 'job-apply-none'}
-        job={selectedJobForApply}
-        identity={identity}
-        onClose={() => setSelectedJobForApply(null)}
-        onSubmitApplication={handleSubmitJobApplication}
-      />
-
-      <EventRegisterModal
-        key={selectedEventForRegister?.id ?? 'event-register-none'}
-        event={selectedEventForRegister}
-        identity={identity}
-        onClose={() => setSelectedEventForRegister(null)}
-        onConfirmRegistration={handleConfirmEventRegistration}
+        onSendRequest={handleSendModalConnection}
       />
 
       <Sidebar
@@ -612,9 +520,9 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         onLogoutClick={() => setIsLogoutModalOpen(true)}
         branchesCount={MSGI_BRANCHES.length}
-        jobsCount={jobsCount}
-        internshipsCount={internshipsCount}
-        unreadMessagesCount={unreadMessagesCount}
+        jobsCount={0}
+        internshipsCount={0}
+        unreadMessagesCount={0}
         unreadNotificationsCount={unreadNotificationsCount}
         userName={identity.displayName}
         userAvatar={identity.avatar}
@@ -627,13 +535,12 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
           onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
           onOpenConnectModal={() => setIsConnectModalOpen(true)}
           onSelectTab={navigate}
-          onOpenThread={(threadId) => setActiveThreadId(threadId)}
-          alumniList={alumniList}
-          jobsList={jobsList}
-          eventsList={eventsList}
-          messageThreads={messageThreads}
+          alumniList={topbarAlumniSuggestions}
+          jobsList={[]}
+          eventsList={[]}
+          messageThreads={[]}
           notifications={notifications}
-          unreadMessagesCount={unreadMessagesCount}
+          unreadMessagesCount={0}
           unreadNotificationsCount={unreadNotificationsCount}
           onMarkNotificationRead={handleMarkNotificationRead}
           onClearNotifications={handleClearNotifications}

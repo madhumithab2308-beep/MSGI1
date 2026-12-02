@@ -22,6 +22,7 @@ import {
   NotificationItem,
 } from '../../types';
 import { MsgiLogo } from '../common/MsgiLogo';
+import { directoryRepository } from '../../services/firestore/directoryRepository';
 import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 
 interface TopbarProps {
@@ -74,6 +75,8 @@ export const Topbar: React.FC<TopbarProps> = ({
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isMessagesPreviewOpen, setIsMessagesPreviewOpen] = useState(false);
+  const [liveSearchMembers, setLiveSearchMembers] = useState<AlumniProfile[] | null>(null);
+  const [isSearchingDirectory, setIsSearchingDirectory] = useState(false);
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -101,18 +104,75 @@ export const Topbar: React.FC<TopbarProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Debounced live Firestore directory search when user types >= 2 characters
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) {
+      return;
+    }
+
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      setIsSearchingDirectory(true);
+      void directoryRepository
+        .queryDirectoryPage({ audience: 'all', search: trimmed }, 5)
+        .then((page) => {
+          if (!active) return;
+          setLiveSearchMembers(
+            page.items.map((m) => ({
+              id: m.uid,
+              name: m.displayName,
+              headline: m.headline,
+              branchCode: m.branchCode,
+              branchName: m.branchName,
+              batch: m.graduationYear,
+              department: m.departmentId,
+              deptShort: m.departmentId,
+              role: m.currentRole,
+              company: m.company,
+              location: m.location,
+              country: m.country,
+              avatar: m.avatarUrl,
+              bio: m.bio,
+              skills: m.skills,
+              isMentor: m.isMentor,
+              mentorTopics: m.mentorTopics,
+              connectionStatus: 'none',
+              mutualConnections: 0,
+              contactPermitted: m.contactPermitted,
+            }))
+          );
+        })
+        .catch(() => {
+          if (active) setLiveSearchMembers(null);
+        })
+        .finally(() => {
+          if (active) setIsSearchingDirectory(false);
+        });
+    }, 250);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery]);
+
   // Filter search results
   const q = searchQuery.toLowerCase().trim();
-  const matchedAlumni = q
-    ? alumniList.filter(
-        (a) =>
-          a.name.toLowerCase().includes(q) ||
-          a.company.toLowerCase().includes(q) ||
-          a.role.toLowerCase().includes(q) ||
-          a.department.toLowerCase().includes(q) ||
-          a.location.toLowerCase().includes(q)
-      ).slice(0, 4)
-    : [];
+  const matchedAlumni =
+    q.length >= 2 && liveSearchMembers !== null
+      ? liveSearchMembers
+      : q
+        ? alumniList.filter(
+            (a) =>
+              a.name.toLowerCase().includes(q) ||
+              a.company.toLowerCase().includes(q) ||
+              a.role.toLowerCase().includes(q) ||
+              a.department.toLowerCase().includes(q) ||
+              a.location.toLowerCase().includes(q)
+          ).slice(0, 4)
+        : [];
 
   const matchedJobs = q
     ? jobsList.filter(
@@ -172,7 +232,14 @@ export const Topbar: React.FC<TopbarProps> = ({
               type="text"
               placeholder="Search alumni, jobs, batches, companies..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchQuery(next);
+                if (next.trim().length < 2) {
+                  setLiveSearchMembers(null);
+                  setIsSearchingDirectory(false);
+                }
+              }}
               onFocus={() => setIsSearchFocused(true)}
               className="w-full pl-10 pr-4 py-2 text-sm bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#164B91]/20 focus:border-[#164B91] transition-all text-slate-800 placeholder:text-slate-400"
             />
@@ -189,7 +256,11 @@ export const Topbar: React.FC<TopbarProps> = ({
           {/* Search Dropdown Results */}
           {isSearchFocused && searchQuery.length > 0 && (
             <div className="absolute left-0 right-0 top-full mt-2 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150">
-              {hasSearchResults ? (
+              {isSearchingDirectory ? (
+                <div className="p-4 text-center text-xs text-slate-500">
+                  Searching verified MSGI directory...
+                </div>
+              ) : hasSearchResults ? (
                 <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 p-2">
                   {/* Alumni Matches */}
                   {matchedAlumni.length > 0 && (
@@ -344,7 +415,11 @@ export const Topbar: React.FC<TopbarProps> = ({
                 </div>
 
                 <div className="space-y-2 max-h-72 overflow-y-auto">
-                  {messageThreads.slice(0, 3).map((thread) => (
+                  {messageThreads.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-500">
+                      Direct messaging launches in Phase 3. Use Connections and Mentorship to network today.
+                    </div>
+                  ) : messageThreads.slice(0, 3).map((thread) => (
                     <div
                       key={thread.id}
                       onClick={() => {

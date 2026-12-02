@@ -16,7 +16,13 @@ export type RateLimitedAction =
   | 'approveUserVerification'
   | 'rejectUserVerification'
   | 'setUserRole'
-  | 'setUserActiveStatus';
+  | 'setUserActiveStatus'
+  | 'sendConnectionRequest'
+  | 'respondToConnectionRequest'
+  | 'cancelConnectionRequest'
+  | 'submitMentorshipRequest'
+  | 'respondToMentorshipRequest'
+  | 'cancelMentorshipRequest';
 
 export const RATE_LIMIT_CONFIGS: Record<RateLimitedAction, RateLimitConfig> = {
   submitInstitutionalVerification: {
@@ -52,6 +58,36 @@ export const RATE_LIMIT_CONFIGS: Record<RateLimitedAction, RateLimitConfig> = {
   setUserActiveStatus: {
     maxAttempts: 30,
     windowMs: 5 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  sendConnectionRequest: {
+    maxAttempts: 20,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  respondToConnectionRequest: {
+    maxAttempts: 40,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  cancelConnectionRequest: {
+    maxAttempts: 20,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  submitMentorshipRequest: {
+    maxAttempts: 15,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 10 * 60 * 1000,
+  },
+  respondToMentorshipRequest: {
+    maxAttempts: 30,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  cancelMentorshipRequest: {
+    maxAttempts: 20,
+    windowMs: 15 * 60 * 1000,
     cooldownMs: 5 * 60 * 1000,
   },
 };

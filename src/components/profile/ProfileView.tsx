@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Briefcase,
   CheckCircle2,
@@ -114,7 +114,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     linkedinUrl: '',
   });
 
-  const loadOwnProfile = async () => {
+  const loadOwnProfile = useCallback(async () => {
     setIsLoadingProfile(true);
     setLoadError(null);
     try {
@@ -180,11 +180,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     } finally {
       setIsLoadingProfile(false);
     }
-  };
+  }, [identity.displayName, identity.uid, isStudent]);
 
   useEffect(() => {
-    void loadOwnProfile();
-  }, [identity.uid, identity.userRole]);
+    void Promise.resolve().then(() => loadOwnProfile());
+  }, [loadOwnProfile]);
 
   const completion = calculateProfileCompletion(identity);
 

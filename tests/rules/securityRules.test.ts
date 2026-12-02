@@ -615,6 +615,201 @@ describe('Firestore Security Rules (Default-Deny, RBAC, Validation & Revocation)
   });
 });
 
+describe('Phase 2 Firestore Security Rules (Directory Queries, Connections, Mentorship & Notifications)', () => {
+  it('enforces profileActive == true on directory queries and excludes pending/rejected/deactivated profiles', async () => {
+    const stuDb = testEnv
+      .authenticatedContext('student-1', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+
+    // Directory queries WITH profileActive == true succeed
+    await assertSucceeds(
+      stuDb.collection('alumniProfiles').where('profileActive', '==', true).get()
+    );
+    await assertSucceeds(
+      stuDb.collection('studentProfiles').where('profileActive', '==', true).get()
+    );
+
+    // Unbounded directory queries WITHOUT profileActive == true fail
+    await assertFails(stuDb.collection('alumniProfiles').get());
+    await assertFails(stuDb.collection('studentProfiles').get());
+
+    // Pending, rejected, and deactivated users cannot query active directory profiles
+    const pendingDb = testEnv
+      .authenticatedContext('pending-1', {
+        email_verified: true,
+        role: 'alumni',
+        verificationStatus: 'pending',
+        isActive: true,
+      })
+      .firestore();
+    await assertFails(
+      pendingDb.collection('alumniProfiles').where('profileActive', '==', true).get()
+    );
+
+    const deactivatedDb = testEnv
+      .authenticatedContext('deactivated-1', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: false,
+      })
+      .firestore();
+    await assertFails(
+      deactivatedDb.collection('studentProfiles').where('profileActive', '==', true).get()
+    );
+  });
+
+  it('allows participants to read connectionRequests & mentorshipRequests, blocks non-participants and client writes', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.collection('connectionRequests').doc('alumni-open__student-1').set({
+        requestId: 'alumni-open__student-1',
+        participantUids: ['student-1', 'alumni-open'],
+        senderUid: 'student-1',
+        receiverUid: 'alumni-open',
+        status: 'pending',
+        message: 'Hi!',
+      });
+      await db.collection('mentorshipRequests').doc('m-req-1').set({
+        requestId: 'm-req-1',
+        participantUids: ['student-1', 'alumni-open'],
+        menteeUid: 'student-1',
+        mentorUid: 'alumni-open',
+        status: 'pending',
+        topic: 'System Design',
+      });
+      await db.collection('mentorshipActiveLocks').doc('student-1__alumni-open').set({
+        lockId: 'student-1__alumni-open',
+        status: 'pending',
+      });
+    });
+
+    const stu1Db = testEnv
+      .authenticatedContext('student-1', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+    const stu2Db = testEnv
+      .authenticatedContext('student-2', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+    const alumDb = testEnv
+      .authenticatedContext('alumni-open', {
+        email_verified: true,
+        role: 'alumni',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+
+    // Participants can read & query their own requests
+    await assertSucceeds(stu1Db.collection('connectionRequests').doc('alumni-open__student-1').get());
+    await assertSucceeds(alumDb.collection('connectionRequests').doc('alumni-open__student-1').get());
+    await assertSucceeds(
+      stu1Db.collection('connectionRequests').where('participantUids', 'array-contains', 'student-1').get()
+    );
+    await assertSucceeds(stu1Db.collection('mentorshipRequests').doc('m-req-1').get());
+    await assertSucceeds(
+      alumDb.collection('mentorshipRequests').where('participantUids', 'array-contains', 'alumni-open').get()
+    );
+
+    // Non-participant verified user cannot read or list other users' requests
+    await assertFails(stu2Db.collection('connectionRequests').doc('alumni-open__student-1').get());
+    await assertFails(stu2Db.collection('connectionRequests').get());
+    await assertFails(stu2Db.collection('mentorshipRequests').doc('m-req-1').get());
+    await assertFails(stu2Db.collection('mentorshipRequests').get());
+
+    // Direct client writes to connectionRequests, mentorshipRequests, and mentorshipActiveLocks are denied
+    await assertFails(
+      stu1Db.collection('connectionRequests').doc('forged').set({
+        participantUids: ['student-1', 'alumni-open'],
+        senderUid: 'student-1',
+        receiverUid: 'alumni-open',
+        status: 'accepted',
+      })
+    );
+    await assertFails(
+      alumDb.collection('connectionRequests').doc('alumni-open__student-1').update({
+        status: 'accepted',
+      })
+    );
+    await assertFails(
+      stu1Db.collection('mentorshipRequests').doc('m-req-1').update({
+        status: 'accepted',
+      })
+    );
+    await assertFails(stu1Db.collection('mentorshipActiveLocks').doc('student-1__alumni-open').get());
+  });
+
+  it('scopes notifications strictly to the recipient and restricts client updates to the unread boolean', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.collection('notifications').doc('notif-stu1').set({
+        notificationId: 'notif-stu1',
+        recipientUid: 'student-1',
+        title: 'Connection Accepted',
+        category: 'network',
+        unread: true,
+      });
+    });
+
+    const stu1Db = testEnv
+      .authenticatedContext('student-1', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+    const stu2Db = testEnv
+      .authenticatedContext('student-2', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+
+    await assertSucceeds(
+      stu1Db.collection('notifications').where('recipientUid', '==', 'student-1').get()
+    );
+    await assertSucceeds(
+      stu1Db.collection('notifications').doc('notif-stu1').update({ unread: false })
+    );
+
+    // Cannot mutate title or recipientUid, cannot create or delete
+    await assertFails(
+      stu1Db.collection('notifications').doc('notif-stu1').update({ title: 'Forged' })
+    );
+    await assertFails(
+      stu1Db.collection('notifications').doc('forged-notif').set({
+        recipientUid: 'student-1',
+        title: 'Self Forged',
+        unread: true,
+      })
+    );
+    await assertFails(stu1Db.collection('notifications').doc('notif-stu1').delete());
+
+    // Other user cannot read or update student-1 notifications
+    await assertFails(stu2Db.collection('notifications').doc('notif-stu1').get());
+    await assertFails(
+      stu2Db.collection('notifications').doc('notif-stu1').update({ unread: false })
+    );
+  });
+});
+
 describe('Firebase Storage Security Rules', () => {
   it('enforces verification status, account status, bounded verification slots, MIME types, and ownership', async () => {
     const anonStorage = testEnv.unauthenticatedContext().storage();

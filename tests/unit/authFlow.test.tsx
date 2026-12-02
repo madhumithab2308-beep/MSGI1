@@ -83,6 +83,53 @@ vi.mock('../../src/repositories/userRepository', async (importOriginal) => {
   };
 });
 
+vi.mock('../../src/services/firestore/directoryRepository', () => ({
+  directoryRepository: {
+    queryDirectoryPage: vi.fn().mockResolvedValue({
+      items: [],
+      hasMore: false,
+      nextCursor: {},
+    }),
+  },
+}));
+
+vi.mock('../../src/services/firestore', () => ({
+  dashboardRepository: {
+    loadNetworkSummary: vi.fn().mockResolvedValue({
+      verifiedAlumniCount: 0,
+      verifiedStudentsCount: 0,
+      activeMentorsCount: 0,
+      branchCounts: { MSEC: 0, MSSM: 0, MCW: 0, IIET: 0, NEST: 0 },
+      suggestedProfiles: [],
+    }),
+    subscribeNotifications: vi.fn((_uid: string, onData: (items: unknown[]) => void) => {
+      onData([]);
+      return () => undefined;
+    }),
+    markNotificationRead: vi.fn().mockResolvedValue(undefined),
+    markAllNotificationsRead: vi.fn().mockResolvedValue(undefined),
+  },
+  connectionRepository: {
+    subscribeConnectionRequests: vi.fn((_uid: string, onData: (items: unknown[]) => void) => {
+      onData([]);
+      return () => undefined;
+    }),
+    sendConnectionRequest: vi.fn().mockResolvedValue({ ok: true, requestId: 'req-1', status: 'pending' }),
+    respondToConnectionRequest: vi.fn().mockResolvedValue({ ok: true, requestId: 'req-1', status: 'accepted' }),
+    cancelConnectionRequest: vi.fn().mockResolvedValue({ ok: true, requestId: 'req-1', status: 'cancelled' }),
+  },
+  mentorshipRepository: {
+    subscribeMentorshipRequests: vi.fn((_uid: string, onData: (items: unknown[]) => void) => {
+      onData([]);
+      return () => undefined;
+    }),
+    listAvailableMentors: vi.fn().mockResolvedValue({ items: [], hasMore: false, nextCursor: {} }),
+    submitMentorshipRequest: vi.fn().mockResolvedValue({ ok: true, requestId: 'm-1', status: 'pending' }),
+    respondToMentorshipRequest: vi.fn().mockResolvedValue({ ok: true, requestId: 'm-1', status: 'accepted' }),
+    cancelMentorshipRequest: vi.fn().mockResolvedValue({ ok: true, requestId: 'm-1', status: 'cancelled' }),
+  },
+}));
+
 import App from '../../src/App';
 
 function createMockFirebaseUser(overrides: {

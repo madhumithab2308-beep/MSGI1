@@ -189,6 +189,71 @@ export async function assertActiveVerifiedCaller(
   };
 }
 
+export interface VerifiedMemberContext extends VerifiedCallerContext {
+  role: UserRole;
+  branchCode: string;
+  departmentId: string;
+}
+
+/**
+ * Authorizes an institutionally verified active member (student, alumni, or admin)
+ * using both token claims, live Auth custom claims, and authoritative Firestore user status.
+ */
+export async function assertVerifiedMemberCaller(
+  request: CallableRequest<unknown>,
+  db: admin.firestore.Firestore
+): Promise<VerifiedMemberContext> {
+  const caller = await assertActiveVerifiedCaller(request, db);
+  const token = request.auth?.token;
+  const tokenRole = token?.role;
+
+  if (
+    (tokenRole !== 'student' && tokenRole !== 'alumni' && tokenRole !== 'admin') ||
+    token?.verificationStatus !== 'verified' ||
+    token?.isActive !== true
+  ) {
+    throw new HttpsError(
+      'permission-denied',
+      'Institutionally verified active membership is required.'
+    );
+  }
+
+  const liveClaims = caller.authRecord.customClaims;
+  if (
+    (liveClaims?.role !== 'student' && liveClaims?.role !== 'alumni' && liveClaims?.role !== 'admin') ||
+    liveClaims?.verificationStatus !== 'verified' ||
+    liveClaims?.isActive !== true
+  ) {
+    throw new HttpsError(
+      'permission-denied',
+      'Your institutional membership privileges are not active.'
+    );
+  }
+
+  const userSnap = await db.collection('users').doc(caller.uid).get();
+  if (!userSnap.exists) {
+    throw new HttpsError('permission-denied', 'Account profile record was not found.');
+  }
+  const userData = userSnap.data()!;
+  if (
+    userData.isActive !== true ||
+    userData.verificationStatus !== 'verified' ||
+    (userData.role !== 'student' && userData.role !== 'alumni' && userData.role !== 'admin')
+  ) {
+    throw new HttpsError(
+      'permission-denied',
+      'Your account must be active and institutionally verified.'
+    );
+  }
+
+  return {
+    ...caller,
+    role: userData.role as UserRole,
+    branchCode: String(userData.branchCode || 'MSEC'),
+    departmentId: String(userData.departmentId || 'CSE'),
+  };
+}
+
 /**
  * Authorizes an administrator independently of App Check, checking token claims,
  * authoritative Auth Custom Claims (blocks immediately demoted admins), and Firestore user state.

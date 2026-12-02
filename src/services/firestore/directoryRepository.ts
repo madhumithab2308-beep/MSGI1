@@ -217,55 +217,93 @@ export class FirestoreDirectoryRepository {
         if (!includeAlumni) return { cards: [], hasMore: false, nextKey: null };
 
         // Security rule requirement: directory queries MUST explicitly constrain profileActive == true.
-        const constraints: QueryConstraint[] = [where('profileActive', '==', true)];
+        const baseConstraints: QueryConstraint[] = [where('profileActive', '==', true)];
 
         if (filters.branchCode && filters.branchCode !== 'All') {
-          constraints.push(where('branchCode', '==', filters.branchCode));
+          baseConstraints.push(where('branchCode', '==', filters.branchCode));
         }
         if (filters.departmentId && filters.departmentId !== 'All') {
-          constraints.push(where('departmentId', '==', filters.departmentId));
+          baseConstraints.push(where('departmentId', '==', filters.departmentId));
         }
         if (filters.batchId && filters.batchId !== 'All') {
-          constraints.push(where('batchId', '==', filters.batchId));
+          baseConstraints.push(where('batchId', '==', filters.batchId));
         }
         if (typeof filters.graduationYear === 'number') {
-          constraints.push(where('graduationYear', '==', filters.graduationYear));
+          baseConstraints.push(where('graduationYear', '==', filters.graduationYear));
         }
         if (filters.onlyMentors) {
-          constraints.push(where('isMentor', '==', true));
+          baseConstraints.push(where('isMentor', '==', true));
+        }
+        if (filters.onlyPermittedContacts) {
+          baseConstraints.push(where('contactPermitted', '==', true));
         }
         if (filters.skill?.trim()) {
-          constraints.push(where('skills', 'array-contains', filters.skill.trim()));
+          baseConstraints.push(where('skills', 'array-contains', filters.skill.trim()));
         }
 
-        constraints.push(orderBy('displayName', 'asc'));
+        baseConstraints.push(orderBy('displayName', 'asc'));
 
-        if (cursor?.alumniCursor) {
-          const snapCursor = cursorSnapshotCache.get(cursor.alumniCursor);
-          if (snapCursor) {
-            constraints.push(startAfter(snapCursor));
+        const hasTextFilter = Boolean(
+          filters.search?.trim() || filters.company?.trim() || (filters.industry?.trim() && filters.industry !== 'All')
+        );
+        const batchSize = hasTextFilter ? Math.max(perCollectionLimit, 20) : perCollectionLimit;
+        const maxBatches = hasTextFilter ? 3 : 1;
+
+        let activeCursorSnap: QueryDocumentSnapshot | undefined = cursor?.alumniCursor
+          ? cursorSnapshotCache.get(cursor.alumniCursor)
+          : undefined;
+        let lastFetchedDoc: QueryDocumentSnapshot | null = null;
+        let hasMoreDocs = false;
+        const matchedCards: DirectoryMemberCard[] = [];
+
+        for (let batchIdx = 0; batchIdx < maxBatches; batchIdx += 1) {
+          const constraints: QueryConstraint[] = [...baseConstraints];
+          if (activeCursorSnap) {
+            constraints.push(startAfter(activeCursorSnap));
           }
+          constraints.push(limit(batchSize + 1));
+
+          const q = query(collection(db, FIREBASE_COLLECTIONS.alumniProfiles), ...constraints);
+          const snap = await getDocs(q);
+          hasMoreDocs = snap.docs.length > batchSize;
+          const pageDocs = hasMoreDocs ? snap.docs.slice(0, batchSize) : snap.docs;
+
+          if (pageDocs.length === 0) {
+            hasMoreDocs = false;
+            break;
+          }
+
+          for (const d of pageDocs) {
+            lastFetchedDoc = d;
+            const card = mapAlumniDocToDirectoryCard(
+              d.data() as Partial<AlumniProfileDocument>,
+              d.id
+            );
+            if (matchesSearchFilter(card, filters)) {
+              matchedCards.push(card);
+              if (matchedCards.length >= perCollectionLimit) {
+                break;
+              }
+            }
+          }
+
+          if (matchedCards.length >= perCollectionLimit || !hasMoreDocs) {
+            break;
+          }
+          activeCursorSnap = pageDocs[pageDocs.length - 1];
         }
-
-        constraints.push(limit(perCollectionLimit + 1));
-
-        const q = query(collection(db, FIREBASE_COLLECTIONS.alumniProfiles), ...constraints);
-        const snap = await getDocs(q);
-        const hasMore = snap.docs.length > perCollectionLimit;
-        const pageDocs = hasMore ? snap.docs.slice(0, perCollectionLimit) : snap.docs;
 
         let nextKey: string | null = null;
-        if (hasMore && pageDocs.length > 0) {
-          const lastDoc = pageDocs[pageDocs.length - 1];
-          nextKey = `alum:${lastDoc.id}`;
-          rememberCursor(nextKey, lastDoc);
+        if ((hasMoreDocs || matchedCards.length > perCollectionLimit) && lastFetchedDoc) {
+          nextKey = `alum:${lastFetchedDoc.id}`;
+          rememberCursor(nextKey, lastFetchedDoc);
         }
 
-        const cards = pageDocs
-          .map((d) => mapAlumniDocToDirectoryCard(d.data() as Partial<AlumniProfileDocument>, d.id))
-          .filter((card) => matchesSearchFilter(card, filters));
-
-        return { cards, hasMore, nextKey };
+        return {
+          cards: matchedCards.slice(0, perCollectionLimit),
+          hasMore: hasMoreDocs,
+          nextKey,
+        };
       };
 
       const fetchStudents = async (): Promise<{
@@ -278,52 +316,87 @@ export class FirestoreDirectoryRepository {
         }
 
         // Security rule requirement: directory queries MUST explicitly constrain profileActive == true.
-        const constraints: QueryConstraint[] = [where('profileActive', '==', true)];
+        const baseConstraints: QueryConstraint[] = [where('profileActive', '==', true)];
 
         if (filters.branchCode && filters.branchCode !== 'All') {
-          constraints.push(where('branchCode', '==', filters.branchCode));
+          baseConstraints.push(where('branchCode', '==', filters.branchCode));
         }
         if (filters.departmentId && filters.departmentId !== 'All') {
-          constraints.push(where('departmentId', '==', filters.departmentId));
+          baseConstraints.push(where('departmentId', '==', filters.departmentId));
         }
         if (filters.batchId && filters.batchId !== 'All') {
-          constraints.push(where('batchId', '==', filters.batchId));
+          baseConstraints.push(where('batchId', '==', filters.batchId));
         }
         if (typeof filters.graduationYear === 'number') {
-          constraints.push(where('expectedGraduationYear', '==', filters.graduationYear));
+          baseConstraints.push(where('expectedGraduationYear', '==', filters.graduationYear));
         }
         if (filters.skill?.trim()) {
-          constraints.push(where('skills', 'array-contains', filters.skill.trim()));
+          baseConstraints.push(where('skills', 'array-contains', filters.skill.trim()));
         }
 
-        constraints.push(orderBy('displayName', 'asc'));
+        baseConstraints.push(orderBy('displayName', 'asc'));
 
-        if (cursor?.studentCursor) {
-          const snapCursor = cursorSnapshotCache.get(cursor.studentCursor);
-          if (snapCursor) {
-            constraints.push(startAfter(snapCursor));
+        const hasTextFilter = Boolean(
+          filters.search?.trim() || filters.company?.trim() || (filters.industry?.trim() && filters.industry !== 'All')
+        );
+        const batchSize = hasTextFilter ? Math.max(perCollectionLimit, 20) : perCollectionLimit;
+        const maxBatches = hasTextFilter ? 3 : 1;
+
+        let activeCursorSnap: QueryDocumentSnapshot | undefined = cursor?.studentCursor
+          ? cursorSnapshotCache.get(cursor.studentCursor)
+          : undefined;
+        let lastFetchedDoc: QueryDocumentSnapshot | null = null;
+        let hasMoreDocs = false;
+        const matchedCards: DirectoryMemberCard[] = [];
+
+        for (let batchIdx = 0; batchIdx < maxBatches; batchIdx += 1) {
+          const constraints: QueryConstraint[] = [...baseConstraints];
+          if (activeCursorSnap) {
+            constraints.push(startAfter(activeCursorSnap));
           }
+          constraints.push(limit(batchSize + 1));
+
+          const q = query(collection(db, FIREBASE_COLLECTIONS.studentProfiles), ...constraints);
+          const snap = await getDocs(q);
+          hasMoreDocs = snap.docs.length > batchSize;
+          const pageDocs = hasMoreDocs ? snap.docs.slice(0, batchSize) : snap.docs;
+
+          if (pageDocs.length === 0) {
+            hasMoreDocs = false;
+            break;
+          }
+
+          for (const d of pageDocs) {
+            lastFetchedDoc = d;
+            const card = mapStudentDocToDirectoryCard(
+              d.data() as Partial<StudentProfileDocument>,
+              d.id
+            );
+            if (matchesSearchFilter(card, filters)) {
+              matchedCards.push(card);
+              if (matchedCards.length >= perCollectionLimit) {
+                break;
+              }
+            }
+          }
+
+          if (matchedCards.length >= perCollectionLimit || !hasMoreDocs) {
+            break;
+          }
+          activeCursorSnap = pageDocs[pageDocs.length - 1];
         }
-
-        constraints.push(limit(perCollectionLimit + 1));
-
-        const q = query(collection(db, FIREBASE_COLLECTIONS.studentProfiles), ...constraints);
-        const snap = await getDocs(q);
-        const hasMore = snap.docs.length > perCollectionLimit;
-        const pageDocs = hasMore ? snap.docs.slice(0, perCollectionLimit) : snap.docs;
 
         let nextKey: string | null = null;
-        if (hasMore && pageDocs.length > 0) {
-          const lastDoc = pageDocs[pageDocs.length - 1];
-          nextKey = `stu:${lastDoc.id}`;
-          rememberCursor(nextKey, lastDoc);
+        if ((hasMoreDocs || matchedCards.length > perCollectionLimit) && lastFetchedDoc) {
+          nextKey = `stu:${lastFetchedDoc.id}`;
+          rememberCursor(nextKey, lastFetchedDoc);
         }
 
-        const cards = pageDocs
-          .map((d) => mapStudentDocToDirectoryCard(d.data() as Partial<StudentProfileDocument>, d.id))
-          .filter((card) => matchesSearchFilter(card, filters));
-
-        return { cards, hasMore, nextKey };
+        return {
+          cards: matchedCards.slice(0, perCollectionLimit),
+          hasMore: hasMoreDocs,
+          nextKey,
+        };
       };
 
       const [alumniPage, studentPage] = await Promise.all([fetchAlumni(), fetchStudents()]);

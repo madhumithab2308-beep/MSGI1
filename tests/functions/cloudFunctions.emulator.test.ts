@@ -1206,3 +1206,350 @@ describe('Cloud Functions v2 Emulator Integration Tests (All 7 Callables)', () =
     expect(rateSnap.data()?.windowStartMs).toBe(fakeNowMs);
   });
 });
+
+describe('Phase 2 Networking & Mentorship Cloud Functions (Emulator)', () => {
+  let adminDb: admin.firestore.Firestore;
+  const spawnedApps: FirebaseApp[] = [];
+
+  function spawnClient(name: string) {
+    const client = createClientInstance(`${name}-${Date.now()}-${Math.random()}`);
+    spawnedApps.push(client.app);
+    return client;
+  }
+
+  async function seedVerifiedMember(params: {
+    uid: string;
+    email: string;
+    password: string;
+    role: 'student' | 'alumni';
+    displayName: string;
+    isMentor?: boolean;
+  }) {
+    await createAuthAccount({
+      uid: params.uid,
+      email: params.email,
+      password: params.password,
+      emailVerified: true,
+      displayName: params.displayName,
+      claims: {
+        role: params.role,
+        verificationStatus: 'verified',
+        branchCode: 'MSEC',
+        departmentId: 'CSE',
+        isActive: true,
+      },
+    });
+    await adminDb.collection('users').doc(params.uid).set({
+      uid: params.uid,
+      email: params.email,
+      displayName: params.displayName,
+      avatarUrl: '',
+      role: params.role,
+      verificationStatus: 'verified',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: params.role === 'student' ? 'MSEC-2022-2026' : 'MSEC-2016-2020',
+      isActive: true,
+    });
+    if (params.role === 'student') {
+      await adminDb.collection('studentProfiles').doc(params.uid).set({
+        uid: params.uid,
+        displayName: params.displayName,
+        headline: 'CSE Student @ MSEC',
+        branchCode: 'MSEC',
+        departmentId: 'CSE',
+        batchId: 'MSEC-2022-2026',
+        admissionYear: 2022,
+        expectedGraduationYear: 2026,
+        currentAcademicYear: 4,
+        bio: 'Verified student',
+        skills: ['TypeScript'],
+        careerInterests: ['Backend'],
+        seekingMentorship: true,
+        seekingInternship: true,
+        networkingOpen: true,
+        avatarUrl: '',
+        profileActive: true,
+      });
+    } else {
+      await adminDb.collection('alumniProfiles').doc(params.uid).set({
+        uid: params.uid,
+        displayName: params.displayName,
+        headline: 'Senior Engineer @ CloudCo',
+        branchCode: 'MSEC',
+        departmentId: 'CSE',
+        batchId: 'MSEC-2016-2020',
+        admissionYear: 2016,
+        graduationYear: 2020,
+        currentRole: 'Senior Engineer',
+        company: 'CloudCo',
+        industry: 'Software',
+        location: 'Chennai',
+        country: 'India',
+        bio: 'Verified alumnus',
+        skills: ['Go'],
+        isMentor: params.isMentor ?? false,
+        mentorTopics: params.isMentor ? ['System Design'] : [],
+        openToInternships: true,
+        contactPermitted: false,
+        avatarUrl: '',
+        profileActive: true,
+      });
+    }
+  }
+
+  beforeAll(() => {
+    if (admin.apps.length === 0) {
+      admin.initializeApp({
+        projectId: PROJECT_ID,
+        storageBucket: `${PROJECT_ID}.appspot.com`,
+      });
+    }
+    adminDb = admin.firestore();
+  });
+
+  beforeEach(async () => {
+    await clearEmulatorData();
+  });
+
+  afterEach(async () => {
+    while (spawnedApps.length > 0) {
+      const app = spawnedApps.pop();
+      if (app) await deleteApp(app);
+    }
+  });
+
+  it('enforces self-connection, duplicate prevention, authorization checks, cancellation, rejection, and concurrency safety', { timeout: 60000 }, async () => {
+    await seedVerifiedMember({
+      uid: 'p2-stu-1',
+      email: 'p2stu1@msgi.edu.in',
+      password: 'Password@123',
+      role: 'student',
+      displayName: 'Student One',
+    });
+    await seedVerifiedMember({
+      uid: 'p2-alum-1',
+      email: 'p2alum1@msgi.edu.in',
+      password: 'Password@123',
+      role: 'alumni',
+      displayName: 'Alumni One',
+    });
+    await seedVerifiedMember({
+      uid: 'p2-stu-2',
+      email: 'p2stu2@msgi.edu.in',
+      password: 'Password@123',
+      role: 'student',
+      displayName: 'Student Two',
+    });
+
+    const stu1Client = spawnClient('p2-stu1');
+    const alum1Client = spawnClient('p2-alum1');
+    const stu2Client = spawnClient('p2-stu2');
+    await signInWithEmailAndPassword(stu1Client.auth, 'p2stu1@msgi.edu.in', 'Password@123');
+    await signInWithEmailAndPassword(alum1Client.auth, 'p2alum1@msgi.edu.in', 'Password@123');
+    await signInWithEmailAndPassword(stu2Client.auth, 'p2stu2@msgi.edu.in', 'Password@123');
+
+    // Self-connection fails
+    await expectCallableErrorCode(
+      httpsCallable(stu1Client.functions, 'sendConnectionRequest')({
+        receiverUid: 'p2-stu-1',
+        message: 'Self',
+      }),
+      ['invalid-argument']
+    );
+
+    // Concurrent send from both directions: exactly one succeeds
+    const pairResults = await Promise.allSettled([
+      httpsCallable(stu1Client.functions, 'sendConnectionRequest')({
+        receiverUid: 'p2-alum-1',
+        message: 'Hi Alumni One!',
+      }),
+      httpsCallable(alum1Client.functions, 'sendConnectionRequest')({
+        receiverUid: 'p2-stu-1',
+        message: 'Hi Student One!',
+      }),
+    ]);
+    const fulfilled = pairResults.filter((r) => r.status === 'fulfilled');
+    const rejected = pairResults.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+
+    const requestId = 'p2-alum-1__p2-stu-1';
+    const connSnap = await adminDb.collection('connectionRequests').doc(requestId).get();
+    expect(connSnap.exists).toBe(true);
+    const connData = connSnap.data()!;
+    expect(connData.status).toBe('pending');
+
+    // Third party cannot accept or cancel
+    await expectCallableErrorCode(
+      httpsCallable(stu2Client.functions, 'respondToConnectionRequest')({
+        requestId,
+        decision: 'accept',
+      }),
+      ['permission-denied']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(stu2Client.functions, 'cancelConnectionRequest')({ requestId }),
+      ['permission-denied']
+    );
+
+    // Sender cannot accept own request; receiver cannot cancel sender's request
+    const senderClient = connData.senderUid === 'p2-stu-1' ? stu1Client : alum1Client;
+    const receiverClient = connData.receiverUid === 'p2-alum-1' ? alum1Client : stu1Client;
+
+    await expectCallableErrorCode(
+      httpsCallable(senderClient.functions, 'respondToConnectionRequest')({
+        requestId,
+        decision: 'accept',
+      }),
+      ['permission-denied']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(receiverClient.functions, 'cancelConnectionRequest')({ requestId }),
+      ['permission-denied']
+    );
+
+    // Sender cancels -> status becomes cancelled
+    await httpsCallable(senderClient.functions, 'cancelConnectionRequest')({ requestId });
+    expect((await adminDb.collection('connectionRequests').doc(requestId).get()).data()?.status).toBe('cancelled');
+
+    // Student sends fresh request, Alumni rejects, then Student sends again and Alumni accepts
+    await httpsCallable(stu1Client.functions, 'sendConnectionRequest')({
+      receiverUid: 'p2-alum-1',
+      message: 'Second try',
+    });
+    await httpsCallable(alum1Client.functions, 'respondToConnectionRequest')({
+      requestId,
+      decision: 'reject',
+    });
+    expect((await adminDb.collection('connectionRequests').doc(requestId).get()).data()?.status).toBe('rejected');
+
+    await httpsCallable(stu1Client.functions, 'sendConnectionRequest')({
+      receiverUid: 'p2-alum-1',
+      message: 'Third try',
+    });
+    await httpsCallable(alum1Client.functions, 'respondToConnectionRequest')({
+      requestId,
+      decision: 'accept',
+    });
+    expect((await adminDb.collection('connectionRequests').doc(requestId).get()).data()?.status).toBe('accepted');
+
+    // Duplicate send after acceptance is rejected
+    await expectCallableErrorCode(
+      httpsCallable(stu1Client.functions, 'sendConnectionRequest')({
+        receiverUid: 'p2-alum-1',
+        message: 'Duplicate',
+      }),
+      ['already-exists']
+    );
+  });
+
+  it('enforces mentor availability, duplicate active mentorship prevention, and lifecycle transitions', { timeout: 60000 }, async () => {
+    await seedVerifiedMember({
+      uid: 'm-stu-1',
+      email: 'mstu1@msgi.edu.in',
+      password: 'Password@123',
+      role: 'student',
+      displayName: 'Mentee Student',
+    });
+    await seedVerifiedMember({
+      uid: 'm-alum-off',
+      email: 'malumoff@msgi.edu.in',
+      password: 'Password@123',
+      role: 'alumni',
+      displayName: 'Unavailable Alum',
+      isMentor: false,
+    });
+    await seedVerifiedMember({
+      uid: 'm-alum-on',
+      email: 'malumon@msgi.edu.in',
+      password: 'Password@123',
+      role: 'alumni',
+      displayName: 'Mentor Alum',
+      isMentor: true,
+    });
+
+    const stuClient = spawnClient('m-stu');
+    const mentorClient = spawnClient('m-mentor');
+    await signInWithEmailAndPassword(stuClient.auth, 'mstu1@msgi.edu.in', 'Password@123');
+    await signInWithEmailAndPassword(mentorClient.auth, 'malumon@msgi.edu.in', 'Password@123');
+
+    // Request to alumnus with isMentor == false fails
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'submitMentorshipRequest')({
+        mentorUid: 'm-alum-off',
+        topic: 'Career Advice',
+        preferredFormat: '1:1 Video',
+        message: 'Would appreciate career guidance.',
+      }),
+      ['failed-precondition']
+    );
+
+    // Valid mentorship request succeeds
+    const submitRes = await httpsCallable<
+      unknown,
+      { ok: boolean; requestId: string; status: string }
+    >(stuClient.functions, 'submitMentorshipRequest')({
+      mentorUid: 'm-alum-on',
+      topic: 'System Design',
+      preferredFormat: 'Mock Interview',
+      message: 'Preparing for backend interviews next month.',
+    });
+    expect(submitRes.data.ok).toBe(true);
+    expect(submitRes.data.status).toBe('pending');
+    const reqId = submitRes.data.requestId;
+
+    // Duplicate active request fails
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'submitMentorshipRequest')({
+        mentorUid: 'm-alum-on',
+        topic: 'Resume Review',
+        preferredFormat: 'Career Review',
+        message: 'Sending a second active request.',
+      }),
+      ['already-exists']
+    );
+
+    // Mentee cannot accept own request
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'respondToMentorshipRequest')({
+        requestId: reqId,
+        decision: 'accept',
+      }),
+      ['permission-denied']
+    );
+
+    // Mentor accepts, then marks completed
+    await httpsCallable(mentorClient.functions, 'respondToMentorshipRequest')({
+      requestId: reqId,
+      decision: 'accept',
+      responseNote: 'Happy to help this weekend.',
+    });
+    await httpsCallable(mentorClient.functions, 'respondToMentorshipRequest')({
+      requestId: reqId,
+      decision: 'complete',
+    });
+
+    const completedSnap = await adminDb.collection('mentorshipRequests').doc(reqId).get();
+    expect(completedSnap.data()?.status).toBe('completed');
+    expect(completedSnap.data()?.responseNote).toBe('Happy to help this weekend.');
+
+    // After completion, mentee can submit a new mentorship request while history is preserved
+    const secondRes = await httpsCallable<
+      unknown,
+      { ok: boolean; requestId: string; status: string }
+    >(stuClient.functions, 'submitMentorshipRequest')({
+      mentorUid: 'm-alum-on',
+      topic: 'Follow-up Review',
+      preferredFormat: 'Async Q&A',
+      message: 'Thanks for the mock interview! Quick follow-up question.',
+    });
+    expect(secondRes.data.requestId).not.toBe(reqId);
+
+    await httpsCallable(stuClient.functions, 'cancelMentorshipRequest')({
+      requestId: secondRes.data.requestId,
+    });
+    const cancelledSnap = await adminDb.collection('mentorshipRequests').doc(secondRes.data.requestId).get();
+    expect(cancelledSnap.data()?.status).toBe('cancelled');
+  });
+});
