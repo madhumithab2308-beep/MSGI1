@@ -190,8 +190,21 @@ export class FirestoreDirectoryRepository {
       const db = await getFirebaseFirestore();
       const boundedLimit = Math.min(Math.max(pageSize, 1), 30);
 
-      const includeAlumni = filters.audience === 'alumni' || filters.audience === 'all';
-      const includeStudents = filters.audience === 'students' || filters.audience === 'all';
+      const isPagedRequest = Boolean(cursor && (cursor.alumniCursor !== undefined || cursor.studentCursor !== undefined));
+      const includeAlumni =
+        (filters.audience === 'alumni' || filters.audience === 'all') &&
+        (!isPagedRequest || Boolean(cursor?.alumniCursor));
+      const includeStudents =
+        (filters.audience === 'students' || filters.audience === 'all') &&
+        (!isPagedRequest || Boolean(cursor?.studentCursor));
+
+      const rememberCursor = (key: string, snap: QueryDocumentSnapshot) => {
+        if (cursorSnapshotCache.size >= 100) {
+          const oldestKey = cursorSnapshotCache.keys().next().value;
+          if (oldestKey) cursorSnapshotCache.delete(oldestKey);
+        }
+        cursorSnapshotCache.set(key, snap);
+      };
 
       const perCollectionLimit =
         includeAlumni && includeStudents ? Math.max(4, Math.ceil(boundedLimit / 2)) : boundedLimit;
@@ -245,7 +258,7 @@ export class FirestoreDirectoryRepository {
         if (hasMore && pageDocs.length > 0) {
           const lastDoc = pageDocs[pageDocs.length - 1];
           nextKey = `alum:${lastDoc.id}`;
-          cursorSnapshotCache.set(nextKey, lastDoc);
+          rememberCursor(nextKey, lastDoc);
         }
 
         const cards = pageDocs
@@ -303,7 +316,7 @@ export class FirestoreDirectoryRepository {
         if (hasMore && pageDocs.length > 0) {
           const lastDoc = pageDocs[pageDocs.length - 1];
           nextKey = `stu:${lastDoc.id}`;
-          cursorSnapshotCache.set(nextKey, lastDoc);
+          rememberCursor(nextKey, lastDoc);
         }
 
         const cards = pageDocs

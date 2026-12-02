@@ -93,13 +93,13 @@ export class FirestoreProfileRepository {
 
       batch.update(doc(db, FIREBASE_COLLECTIONS.users, uid), {
         displayName: input.displayName,
-        avatarUrl: sanitizeHttpsUrl(input.avatarUrl),
+        avatarUrl: sanitizeHttpsUrl(input.avatarUrl) ?? '',
         updatedAt: now,
       });
 
       batch.update(doc(db, FIREBASE_COLLECTIONS.studentProfiles, uid), {
         displayName: input.displayName,
-        avatarUrl: sanitizeHttpsUrl(input.avatarUrl),
+        avatarUrl: sanitizeHttpsUrl(input.avatarUrl) ?? '',
         headline: input.headline,
         bio: input.bio,
         skills: input.skills,
@@ -108,8 +108,8 @@ export class FirestoreProfileRepository {
         seekingInternship: input.seekingInternship,
         networkingOpen: input.networkingOpen,
         currentEducation: input.currentEducation,
-        linkedinUrl: sanitizeHttpsUrl(input.linkedinUrl),
-        githubUrl: sanitizeHttpsUrl(input.githubUrl),
+        linkedinUrl: sanitizeHttpsUrl(input.linkedinUrl) ?? '',
+        githubUrl: sanitizeHttpsUrl(input.githubUrl) ?? '',
         updatedAt: now,
       });
 
@@ -133,13 +133,13 @@ export class FirestoreProfileRepository {
 
       batch.update(doc(db, FIREBASE_COLLECTIONS.users, uid), {
         displayName: input.displayName,
-        avatarUrl: sanitizeHttpsUrl(input.avatarUrl),
+        avatarUrl: sanitizeHttpsUrl(input.avatarUrl) ?? '',
         updatedAt: now,
       });
 
       batch.update(doc(db, FIREBASE_COLLECTIONS.alumniProfiles, uid), {
         displayName: input.displayName,
-        avatarUrl: sanitizeHttpsUrl(input.avatarUrl),
+        avatarUrl: sanitizeHttpsUrl(input.avatarUrl) ?? '',
         headline: input.headline,
         bio: input.bio,
         currentRole: input.currentRole,
@@ -153,7 +153,7 @@ export class FirestoreProfileRepository {
         mentorTopics: input.mentorTopics,
         openToInternships: input.openToInternships,
         contactPermitted: input.contactPermitted,
-        linkedinUrl: sanitizeHttpsUrl(input.linkedinUrl),
+        linkedinUrl: sanitizeHttpsUrl(input.linkedinUrl) ?? '',
         updatedAt: now,
       });
 
@@ -174,7 +174,8 @@ export class FirestoreProfileRepository {
       return {
         personalEmail: typeof data.personalEmail === 'string' ? data.personalEmail : '',
         phone: typeof data.phone === 'string' ? data.phone : '',
-        linkedinUrl: typeof data.linkedinUrl === 'string' ? sanitizeHttpsUrl(data.linkedinUrl) : '',
+        linkedinUrl:
+          typeof data.linkedinUrl === 'string' ? (sanitizeHttpsUrl(data.linkedinUrl) ?? '') : '',
         updatedAt: data.updatedAt,
       };
     } catch (err) {
@@ -202,7 +203,7 @@ export class FirestoreProfileRepository {
         {
           personalEmail: input.personalEmail,
           phone: input.phone,
-          linkedinUrl: sanitizeHttpsUrl(input.linkedinUrl),
+          linkedinUrl: sanitizeHttpsUrl(input.linkedinUrl) ?? '',
           updatedAt: serverTimestamp(),
         },
         { merge: true }

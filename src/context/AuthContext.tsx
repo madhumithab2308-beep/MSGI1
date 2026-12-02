@@ -56,6 +56,7 @@ export interface AuthContextValue {
   sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshClaims: () => Promise<void>;
+  refreshIdentity: () => Promise<void>;
   clearAuthError: () => void;
   updateBio: (bio: string) => Promise<void>;
   toggleMentorAvailability: () => Promise<boolean>;
@@ -241,6 +242,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsLoading(false);
     }
   }, [firebaseUser, hydrateUserSession]);
+
+  const refreshIdentity = useCallback(async () => {
+    if (!firebaseUser || !firebaseUser.emailVerified || !claims.role || claims.isActive !== true) {
+      return;
+    }
+    const userDoc = await userRepository.getUserDocument(firebaseUser.uid);
+    if (!userDoc || userDoc.isActive === false) return;
+    const [studentProfile, alumniProfile] = await Promise.all([
+      claims.role === 'student'
+        ? userRepository.getStudentProfile(firebaseUser.uid)
+        : Promise.resolve(null),
+      claims.role === 'alumni'
+        ? userRepository.getAlumniProfile(firebaseUser.uid)
+        : Promise.resolve(null),
+    ]);
+    setUserProfile(userDoc);
+    setIdentity(
+      mapDocumentsToPortalIdentity({
+        userDoc,
+        claims,
+        studentProfile,
+        alumniProfile,
+      })
+    );
+  }, [claims, firebaseUser]);
 
   const login = useCallback(
     async (email: string, password: string, rememberMe = false) => {
@@ -453,6 +479,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sendPasswordReset: sendPasswordResetAction,
         logout,
         refreshClaims,
+        refreshIdentity,
         clearAuthError: () => setAuthError(null),
         updateBio,
         toggleMentorAvailability,
