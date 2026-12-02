@@ -132,6 +132,8 @@ service cloud.firestore {
           'careerInterests',
           'seekingMentorship',
           'seekingInternship',
+          'networkingOpen',
+          'currentEducation',
           'avatarUrl',
           'linkedinUrl',
           'githubUrl',
@@ -150,6 +152,9 @@ service cloud.firestore {
         && request.resource.data.get('careerInterests', []).size() <= 15
         && request.resource.data.get('seekingMentorship', false) is bool
         && request.resource.data.get('seekingInternship', false) is bool
+        && request.resource.data.get('networkingOpen', true) is bool
+        && request.resource.data.get('currentEducation', '') is string
+        && request.resource.data.get('currentEducation', '').size() <= 160
         && isOptionalHttpsUrl(request.resource.data.get('avatarUrl', ''), 500)
         && isOptionalHttpsUrl(request.resource.data.get('linkedinUrl', ''), 300)
         && isOptionalHttpsUrl(request.resource.data.get('githubUrl', ''), 300);
@@ -199,6 +204,8 @@ service cloud.firestore {
           'skills',
           'isMentor',
           'mentorTopics',
+          'openToInternships',
+          'experienceSummary',
           'contactPermitted',
           'linkedinUrl',
           'avatarUrl',
@@ -226,6 +233,9 @@ service cloud.firestore {
         && request.resource.data.get('isMentor', false) is bool
         && request.resource.data.get('mentorTopics', []) is list
         && request.resource.data.get('mentorTopics', []).size() <= 15
+        && request.resource.data.get('openToInternships', false) is bool
+        && request.resource.data.get('experienceSummary', '') is string
+        && request.resource.data.get('experienceSummary', '').size() <= 500
         && request.resource.data.get('contactPermitted', false) is bool
         && isOptionalHttpsUrl(request.resource.data.get('avatarUrl', ''), 500)
         && isOptionalHttpsUrl(request.resource.data.get('linkedinUrl', ''), 300);

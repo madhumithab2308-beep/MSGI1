@@ -213,6 +213,30 @@ export class FirestoreProfileRepository {
       throw new Error(mapFirestoreError(err, 'Failed to save private contact preferences.'));
     }
   }
+
+  async updateBasicUserProfile(uid: string, displayName: string, avatarUrl: string): Promise<void> {
+    const trimmedName = displayName.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 100) {
+      throw new Error('Full name must be between 2 and 100 characters.');
+    }
+    const safeAvatar = avatarUrl.trim() ? sanitizeHttpsUrl(avatarUrl.trim()) : '';
+    if (avatarUrl.trim() && !safeAvatar) {
+      throw new Error('Avatar URL must start with https://');
+    }
+
+    try {
+      const db = await getFirebaseFirestore();
+      const batch = writeBatch(db);
+      batch.update(doc(db, FIREBASE_COLLECTIONS.users, uid), {
+        displayName: trimmedName,
+        avatarUrl: safeAvatar ?? '',
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } catch (err) {
+      throw new Error(mapFirestoreError(err, 'Failed to update account profile.'));
+    }
+  }
 }
 
 export const profileRepository = new FirestoreProfileRepository();
