@@ -100,12 +100,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearSession = useCallback(() => {
     activeUidRef.current = null;
+    draftRegRef.current = {};
     cleanupCaches();
     setFirebaseUser(null);
     setUserProfile(null);
     setIdentity(null);
     setClaims(EMPTY_CLAIMS);
     setVerificationRequest(null);
+    setAuthError(null);
   }, [cleanupCaches]);
 
   const hydrateUser = useCallback(
@@ -166,7 +168,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } catch (err) {
         if (seq !== hydrationSeqRef.current) return;
-        setAuthError(mapFirebaseAuthError(err));
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (
+          code === 'auth/user-token-expired' ||
+          code === 'auth/invalid-user-token' ||
+          code === 'auth/user-not-found' ||
+          code === 'auth/user-disabled'
+        ) {
+          clearSession();
+          setAuthError('Your sign-in session is missing or expired. Please sign out and sign in again.');
+        } else {
+          setAuthError(mapFirebaseAuthError(err));
+        }
       } finally {
         if (seq === hydrationSeqRef.current) {
           setIsLoading(false);
@@ -262,8 +278,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const logout = useCallback(async () => {
-    await logoutFirebaseUser();
-    clearSession();
+    hydrationSeqRef.current += 1;
+    try {
+      await logoutFirebaseUser();
+    } finally {
+      clearSession();
+      setIsLoading(false);
+    }
   }, [clearSession]);
 
   const isAuthenticated = Boolean(firebaseUser);

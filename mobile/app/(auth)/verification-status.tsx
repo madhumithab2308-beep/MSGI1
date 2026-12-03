@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { MsgiBranchCode } from '@shared/types';
 import {
   formatValidationError,
@@ -7,6 +8,7 @@ import {
 } from '@shared/validation/validationSchemas';
 import { COLORS } from '../../src/constants/theme';
 import { useAuth } from '../../src/contexts/AuthContext';
+import { getMobileAuth } from '../../src/lib/firebase';
 import {
   MSGI_DEPARTMENTS,
   mapVerificationSubmissionError,
@@ -22,15 +24,29 @@ import {
 } from '../../src/components/ui';
 
 export default function VerificationStatusScreen() {
+  const router = useRouter();
   const {
     firebaseUser,
     isDeactivated,
     claims,
     verificationRequest,
+    authError,
     submitVerification,
     refreshSession,
     logout,
   } = useAuth();
+
+  const authCurrentUser = getMobileAuth().currentUser;
+  const hasValidSession = Boolean(firebaseUser && authCurrentUser && firebaseUser.uid === authCurrentUser.uid);
+
+  if (typeof __DEV__ !== 'undefined' && __DEV__) {
+    console.info('[MSGI verification-status] session-check', {
+      authContextUserExists: Boolean(firebaseUser),
+      currentUserExists: Boolean(authCurrentUser),
+      hasUid: Boolean(authCurrentUser?.uid),
+      uidMatch: Boolean(firebaseUser && authCurrentUser && firebaseUser.uid === authCurrentUser.uid),
+    });
+  }
 
   const [requestedRole, setRequestedRole] = useState<'student' | 'alumni'>('student');
   const [fullName, setFullName] = useState(firebaseUser?.displayName ?? '');
@@ -42,7 +58,47 @@ export default function VerificationStatusScreen() {
   const [graduationYear, setGraduationYear] = useState('2026');
   const [academicYear, setAcademicYear] = useState('3');
   const [submitting, setSubmitting] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setError(null);
+    setSigningOut(true);
+    try {
+      await logout();
+      router.replace('/(auth)/login');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sign out. Please try again.';
+      setError(msg);
+      Alert.alert('Sign Out Failed', msg);
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
+  if (!hasValidSession || sessionExpired) {
+    return (
+      <ScreenContainer scroll>
+        <AppHeader title="Verification Gate" subtitle="Session Required" />
+        <View style={styles.card}>
+          <BadgePill label="Session Expired" tone="danger" />
+          <Text style={styles.title}>Sign-In Session Missing or Expired</Text>
+          <Text style={styles.desc}>
+            {authError ||
+              'Your sign-in session is missing or expired. Please sign out and sign in again to continue institutional verification.'}
+          </Text>
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+          <PrimaryButton
+            label={signingOut ? 'Signing Out...' : 'Sign Out & Sign In Again'}
+            loading={signingOut}
+            onPress={() => void handleSignOut()}
+          />
+        </View>
+      </ScreenContainer>
+    );
+  }
 
   if (isDeactivated) {
     return (
@@ -55,7 +111,12 @@ export default function VerificationStatusScreen() {
             Your MSGI One account has been deactivated by an administrator. Contact
             alumni@msgi.edu.in for assistance.
           </Text>
-          <SecondaryButton label="Sign Out" onPress={() => void logout()} />
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+          <SecondaryButton
+            label={signingOut ? 'Signing Out...' : 'Sign Out'}
+            disabled={signingOut}
+            onPress={() => void handleSignOut()}
+          />
         </View>
       </ScreenContainer>
     );
@@ -91,6 +152,10 @@ export default function VerificationStatusScreen() {
           : 'Your request has been queued for MSGI Admin review.'
       );
     } catch (err) {
+      const code = String((err as { code?: unknown })?.code ?? '').toLowerCase();
+      if (code.includes('unauthenticated')) {
+        setSessionExpired(true);
+      }
       setError(mapVerificationSubmissionError(err));
     } finally {
       setSubmitting(false);
@@ -197,7 +262,11 @@ export default function VerificationStatusScreen() {
           </>
         )}
 
-        <SecondaryButton label="Sign Out" onPress={() => void logout()} />
+        <SecondaryButton
+          label={signingOut ? 'Signing Out...' : 'Sign Out'}
+          disabled={signingOut}
+          onPress={() => void handleSignOut()}
+        />
       </View>
     </ScreenContainer>
   );

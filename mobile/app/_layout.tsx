@@ -6,6 +6,8 @@ import { AuthProvider, useAuth } from '../src/contexts/AuthContext';
 import { COLORS } from '../src/constants/theme';
 import { ErrorState, LoadingState, ScreenContainer } from '../src/components/ui';
 
+const UNAUTHENTICATED_AUTH_SCREENS = new Set(['welcome', 'login', 'register', 'forgot-password']);
+
 function AuthGateNavigator() {
   const {
     isLoading,
@@ -27,6 +29,8 @@ function AuthGateNavigator() {
     if (!isAuthenticated) {
       if (topGroup !== '(auth)') {
         router.replace('/(auth)/welcome');
+      } else if (!UNAUTHENTICATED_AUTH_SCREENS.has(segments[1] ?? '')) {
+        router.replace('/(auth)/login');
       }
       return;
     }

@@ -2,13 +2,33 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import * as FirebaseAuthModule from 'firebase/auth';
 import type { Auth } from 'firebase/auth';
-import { Firestore, getFirestore } from 'firebase/firestore';
+import { Firestore, connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
 import { Functions, getFunctions } from 'firebase/functions';
-import { FirebaseStorage, getStorage } from 'firebase/storage';
+import { FirebaseStorage, connectStorageEmulator, getStorage } from 'firebase/storage';
 import { ensureMobileAppCheckInitialized } from './appCheck';
 
 export const FIREBASE_FUNCTIONS_REGION =
   process.env.EXPO_PUBLIC_FIREBASE_FUNCTIONS_REGION || 'us-central1';
+
+export const LOCAL_FIREBASE_EMULATOR_HOST = '10.186.224.29';
+export const LOCAL_AUTH_EMULATOR_PORT = 9099;
+export const LOCAL_FIRESTORE_EMULATOR_PORT = 8080;
+export const LOCAL_STORAGE_EMULATOR_PORT = 9199;
+
+const GLOBAL_EMULATOR_SET_KEY = '__MSGI_CONNECTED_FIREBASE_EMULATORS__';
+
+export function shouldUseFirebaseEmulators(): boolean {
+  const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
+  return isDev && process.env.EXPO_PUBLIC_USE_FIREBASE_EMULATORS === 'true';
+}
+
+function getConnectedEmulatorSet(): Set<string> {
+  const g = globalThis as Record<string, unknown>;
+  if (!(g[GLOBAL_EMULATOR_SET_KEY] instanceof Set)) {
+    g[GLOBAL_EMULATOR_SET_KEY] = new Set<string>();
+  }
+  return g[GLOBAL_EMULATOR_SET_KEY] as Set<string>;
+}
 
 export function getVerificationApiBaseUrl(): string {
   const raw = (process.env.EXPO_PUBLIC_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
@@ -118,6 +138,19 @@ export function getMobileAuth(): Auth {
     cachedAuth = FirebaseAuthModule.getAuth(app);
   }
 
+  if (shouldUseFirebaseEmulators()) {
+    const connected = getConnectedEmulatorSet();
+    const authWithConfig = cachedAuth as Auth & { emulatorConfig?: unknown };
+    if (!connected.has('auth') && !authWithConfig.emulatorConfig) {
+      FirebaseAuthModule.connectAuthEmulator(
+        cachedAuth,
+        `http://${LOCAL_FIREBASE_EMULATOR_HOST}:${LOCAL_AUTH_EMULATOR_PORT}`,
+        { disableWarnings: true }
+      );
+      connected.add('auth');
+    }
+  }
+
   return cachedAuth;
 }
 
@@ -126,6 +159,17 @@ export function getMobileFirestore(): Firestore {
   const app = ensureApp();
   ensureMobileAppCheckInitialized(app);
   cachedDb = getFirestore(app);
+  if (shouldUseFirebaseEmulators()) {
+    const connected = getConnectedEmulatorSet();
+    if (!connected.has('firestore')) {
+      connectFirestoreEmulator(
+        cachedDb,
+        LOCAL_FIREBASE_EMULATOR_HOST,
+        LOCAL_FIRESTORE_EMULATOR_PORT
+      );
+      connected.add('firestore');
+    }
+  }
   return cachedDb;
 }
 
@@ -146,5 +190,16 @@ export function getMobileStorage(): FirebaseStorage {
   const app = ensureApp();
   ensureMobileAppCheckInitialized(app);
   cachedStorage = getStorage(app);
+  if (shouldUseFirebaseEmulators()) {
+    const connected = getConnectedEmulatorSet();
+    if (!connected.has('storage')) {
+      connectStorageEmulator(
+        cachedStorage,
+        LOCAL_FIREBASE_EMULATOR_HOST,
+        LOCAL_STORAGE_EMULATOR_PORT
+      );
+      connected.add('storage');
+    }
+  }
   return cachedStorage;
 }

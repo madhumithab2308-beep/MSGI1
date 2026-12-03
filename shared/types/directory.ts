@@ -1,17 +1,25 @@
 import { MsgiBranchCode } from './index';
 
 export type DirectoryAudience = 'alumni' | 'students' | 'all';
+export type DirectoryFilterMode = 'AND' | 'OR';
+export type DirectorySortBy = 'name_asc' | 'name_desc' | 'year_desc' | 'year_asc';
 
 export interface DirectoryFilters {
   audience: DirectoryAudience;
+  filterMode?: DirectoryFilterMode;
+  sortBy?: DirectorySortBy;
   search?: string;
   branchCode?: MsgiBranchCode | 'All';
   departmentId?: string;
   batchId?: string;
   graduationYear?: number | 'All';
   company?: string;
+  designation?: string;
   industry?: string;
+  location?: string;
   skill?: string;
+  higherStudies?: boolean;
+  entrepreneur?: boolean;
   onlyMentors?: boolean;
   onlyPermittedContacts?: boolean;
 }

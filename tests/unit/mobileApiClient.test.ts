@@ -66,6 +66,10 @@ vi.mock('@shared/utils/searchKeywords', () => ({
   extractSearchTokens: () => [],
 }));
 
+vi.mock('@shared/utils/directoryFiltering', () => ({
+  filterAndSortDirectoryMembers: (m: unknown[]) => m,
+}));
+
 vi.mock('@shared/utils/urlSanitizer', () => ({
   sanitizeAvatarUrl: (u: string) => u,
   sanitizeHttpsUrl: (u: string) => u,

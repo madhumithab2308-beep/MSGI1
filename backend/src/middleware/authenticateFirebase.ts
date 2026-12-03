@@ -47,6 +47,12 @@ export function createAuthenticateFirebaseMiddleware(
           typeof err === 'object' && err !== null && 'code' in err
             ? String((err as { code?: unknown }).code)
             : '';
+        if (process.env.NODE_ENV !== 'production') {
+          console.warn('[MSGI backend auth] verifyIdToken failed', {
+            code: code || 'unknown',
+            message: err instanceof Error ? err.message : 'Token verification failed',
+          });
+        }
         if (code === 'auth/id-token-revoked') {
           throw new AppError(401, 'unauthenticated', 'Your session has been revoked. Please sign in again.');
         }

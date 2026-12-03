@@ -138,9 +138,27 @@ export async function sendPasswordReset(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
 }
 
+const MISSING_SESSION_AUTH_CODES = new Set([
+  'auth/no-current-user',
+  'auth/user-token-expired',
+  'auth/invalid-user-token',
+  'auth/user-not-found',
+]);
+
 export async function logoutFirebaseUser(): Promise<void> {
   const auth = getMobileAuth();
-  await signOut(auth);
+  try {
+    await signOut(auth);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (!auth.currentUser || MISSING_SESSION_AUTH_CODES.has(code)) {
+      return;
+    }
+    throw new Error(mapFirebaseAuthError(err));
+  }
 }
 
 export function subscribeToAuthState(callback: (user: User | null) => void): () => void {

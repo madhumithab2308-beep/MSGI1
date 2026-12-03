@@ -21,6 +21,7 @@ import {
   DirectoryPageResult,
 } from '@shared/types/directory';
 import { extractSearchTokens } from '@shared/utils/searchKeywords';
+import { filterAndSortDirectoryMembers } from '@shared/utils/directoryFiltering';
 import { sanitizeAvatarUrl, sanitizeHttpsUrl } from '@shared/utils/urlSanitizer';
 import {
   FIREBASE_COLLECTIONS,
@@ -131,10 +132,24 @@ function mapStudent(data: Partial<StudentProfileDocument>, docId: string): Direc
 }
 
 function pickPrimaryToken(filters: DirectoryFilters): string | null {
-  const tokens = [...extractSearchTokens(filters.search), ...extractSearchTokens(filters.company)];
+  if (filters.filterMode === 'OR') {
+    // In OR mode, only push down search if search is present (search is an outer narrowing term).
+    const searchTokens = extractSearchTokens(filters.search);
+    return searchTokens.length > 0 ? searchTokens.sort((a, b) => b.length - a.length)[0] : null;
+  }
+  const tokens = [
+    ...extractSearchTokens(filters.search),
+    ...extractSearchTokens(filters.company),
+    ...extractSearchTokens(filters.designation),
+    ...extractSearchTokens(filters.industry),
+    ...extractSearchTokens(filters.location),
+    ...extractSearchTokens(filters.skill),
+  ];
   if (tokens.length === 0) return null;
   return tokens.sort((a, b) => b.length - a.length)[0];
 }
+
+const MAX_BOUNDED_SCAN_ROUNDS = 3;
 
 export const mobileDirectoryRepository = {
   clearCache(): void {
@@ -150,12 +165,14 @@ export const mobileDirectoryRepository = {
     try {
       const db = getMobileFirestore();
       const bounded = Math.min(Math.max(pageSize, 1), 24);
+      const isOrMode = filters.filterMode === 'OR';
       const isPaged = Boolean(cursor && (cursor.alumniCursor || cursor.studentCursor));
       const includeAlumni =
         (filters.audience === 'alumni' || filters.audience === 'all') &&
         (!isPaged || Boolean(cursor?.alumniCursor));
       const includeStudents =
         (filters.audience === 'students' || filters.audience === 'all') &&
+        (isOrMode || !filters.onlyMentors) &&
         (!isPaged || Boolean(cursor?.studentCursor));
       const perCol = includeAlumni && includeStudents ? Math.max(4, Math.ceil(bounded / 2)) : bounded;
       const primaryToken = pickPrimaryToken(filters);
@@ -166,48 +183,72 @@ export const mobileDirectoryRepository = {
         initialCursorKey: string | null | undefined,
         mapper: (data: Record<string, unknown>, id: string) => DirectoryMemberCard
       ) => {
-        const constraints: QueryConstraint[] = [where('profileActive', '==', true)];
-        if (filters.branchCode && filters.branchCode !== 'All') {
-          constraints.push(where('branchCode', '==', filters.branchCode));
-        }
-        if (filters.departmentId && filters.departmentId !== 'All') {
-          constraints.push(where('departmentId', '==', filters.departmentId));
-        }
-        if (typeof filters.graduationYear === 'number') {
-          constraints.push(
-            where(
-              prefix === 'alum' ? 'graduationYear' : 'expectedGraduationYear',
-              '==',
-              filters.graduationYear
-            )
-          );
-        }
-        if (prefix === 'alum' && filters.onlyMentors) {
-          constraints.push(where('isMentor', '==', true));
-        }
-        if (primaryToken) {
-          constraints.push(where('searchKeywords', 'array-contains', primaryToken));
-        }
-        constraints.push(orderBy('displayName', 'asc'));
+        const matchedCards: DirectoryMemberCard[] = [];
+        let roundCursorKey = initialCursorKey ?? null;
+        let hasMore = false;
 
-        const cursorSnap = initialCursorKey ? mobileDirCursors.get(uid, initialCursorKey) : null;
-        if (cursorSnap) {
-          constraints.push(startAfter(cursorSnap));
-        }
-        constraints.push(limit(perCol + 1));
+        for (let round = 0; round < MAX_BOUNDED_SCAN_ROUNDS; round += 1) {
+          const constraints: QueryConstraint[] = [where('profileActive', '==', true)];
 
-        const snap = await getDocs(query(collection(db, colName), ...constraints));
-        const hasMore = snap.docs.length > perCol;
-        const docs = hasMore ? snap.docs.slice(0, perCol) : snap.docs;
-        let nextKey: string | null = null;
-        if (hasMore && docs.length > 0) {
-          nextKey = `${prefix}:${docs[docs.length - 1].id}`;
-          mobileDirCursors.set(uid, nextKey, docs[docs.length - 1]);
+          // In AND mode, push indexed equality/contains filters to Firestore directly.
+          // In OR mode, keep Firestore query broad (profileActive + optional search token)
+          // and evaluate OR predicates across the bounded page.
+          if (!isOrMode) {
+            if (filters.branchCode && filters.branchCode !== 'All') {
+              constraints.push(where('branchCode', '==', filters.branchCode));
+            }
+            if (filters.departmentId && filters.departmentId !== 'All') {
+              constraints.push(where('departmentId', '==', filters.departmentId));
+            }
+            if (typeof filters.graduationYear === 'number') {
+              constraints.push(
+                where(
+                  prefix === 'alum' ? 'graduationYear' : 'expectedGraduationYear',
+                  '==',
+                  filters.graduationYear
+                )
+              );
+            }
+            if (prefix === 'alum' && filters.onlyMentors) {
+              constraints.push(where('isMentor', '==', true));
+            }
+          }
+
+          if (primaryToken) {
+            constraints.push(where('searchKeywords', 'array-contains', primaryToken));
+          }
+          constraints.push(orderBy('displayName', 'asc'));
+
+          const cursorSnap = roundCursorKey ? mobileDirCursors.get(uid, roundCursorKey) : null;
+          if (cursorSnap) {
+            constraints.push(startAfter(cursorSnap));
+          }
+          constraints.push(limit(perCol + 1));
+
+          const snap = await getDocs(query(collection(db, colName), ...constraints));
+          hasMore = snap.docs.length > perCol;
+          const docs = hasMore ? snap.docs.slice(0, perCol) : snap.docs;
+
+          if (hasMore && docs.length > 0) {
+            roundCursorKey = `${prefix}:${docs[docs.length - 1].id}`;
+            mobileDirCursors.set(uid, roundCursorKey, docs[docs.length - 1]);
+          } else {
+            roundCursorKey = null;
+          }
+
+          const mapped = docs.map((d) => mapper(d.data() as Record<string, unknown>, d.id));
+          const filtered = filterAndSortDirectoryMembers(mapped, filters);
+          matchedCards.push(...filtered);
+
+          if (!hasMore || matchedCards.length >= perCol) {
+            break;
+          }
         }
+
         return {
-          cards: docs.map((d) => mapper(d.data() as Record<string, unknown>, d.id)),
+          cards: matchedCards,
           hasMore,
-          nextKey,
+          nextKey: hasMore ? roundCursorKey : null,
         };
       };
 
@@ -217,7 +258,7 @@ export const mobileDirectoryRepository = {
               mapAlumni(d as Partial<AlumniProfileDocument>, id)
             )
           : Promise.resolve({ cards: [] as DirectoryMemberCard[], hasMore: false, nextKey: null }),
-        includeStudents && !filters.onlyMentors
+        includeStudents
           ? queryCollection(FIREBASE_COLLECTIONS.studentProfiles, 'stu', cursor?.studentCursor, (d, id) =>
               mapStudent(d as Partial<StudentProfileDocument>, id)
             )
@@ -225,9 +266,7 @@ export const mobileDirectoryRepository = {
       ]);
 
       return {
-        items: [...alumPage.cards, ...stuPage.cards].sort((a, b) =>
-          a.displayName.localeCompare(b.displayName)
-        ),
+        items: filterAndSortDirectoryMembers([...alumPage.cards, ...stuPage.cards], filters),
         hasMore: alumPage.hasMore || stuPage.hasMore,
         scannedExhausted: !(alumPage.hasMore || stuPage.hasMore),
         nextCursor: {

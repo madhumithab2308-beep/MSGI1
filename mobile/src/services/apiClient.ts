@@ -120,7 +120,18 @@ export async function callBackendApi<TResult>(
 ): Promise<TResult> {
   const baseUrl = resolveBackendApiBaseUrl(options.actionLabel);
   const auth = getMobileAuth();
+  if (!auth.currentUser && typeof (auth as { authStateReady?: () => Promise<void> }).authStateReady === 'function') {
+    await (auth as { authStateReady: () => Promise<void> }).authStateReady();
+  }
   const user = auth.currentUser;
+  const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
+  if (isDev) {
+    console.info('[MSGI apiClient] preflight', {
+      path,
+      currentUserExists: Boolean(user),
+      hasUid: Boolean(user?.uid),
+    });
+  }
   if (!user) {
     throw new BackendApiError(
       'unauthenticated',
@@ -134,7 +145,32 @@ export async function callBackendApi<TResult>(
 
   const executeFetch = async (forceRefreshToken: boolean): Promise<TResult> => {
     const app = ensureMobileFirebaseApp();
-    const idToken = await user.getIdToken(forceRefreshToken);
+    let idToken: string;
+    try {
+      idToken = await user.getIdToken(forceRefreshToken);
+      if (isDev) {
+        console.info('[MSGI apiClient] token', {
+          path,
+          forceRefreshToken,
+          tokenRetrieved: Boolean(idToken),
+        });
+      }
+    } catch (tokenErr) {
+      const tokenCode = String((tokenErr as { code?: unknown })?.code ?? '');
+      if (isDev) {
+        console.warn('[MSGI apiClient] token-failed', {
+          path,
+          forceRefreshToken,
+          tokenRetrieved: false,
+          code: tokenCode || 'unknown',
+        });
+      }
+      throw new BackendApiError(
+        'unauthenticated',
+        'Your sign-in session is missing or expired. Please sign out and sign in again.',
+        401
+      );
+    }
     const appCheckToken = await getMobileAppCheckTokenHeader(app, limitedUse);
 
     const controller = new AbortController();
@@ -173,6 +209,14 @@ export async function callBackendApi<TResult>(
           typeof errEnvelope?.error?.message === 'string' && errEnvelope.error.message.trim()
             ? errEnvelope.error.message.trim()
             : defaultErrorMessageForStatus(response.status);
+        if (isDev) {
+          console.warn('[MSGI apiClient] http-error', {
+            path,
+            httpStatus: response.status,
+            backendCode: code,
+            backendMessage: message,
+          });
+        }
         throw new BackendApiError(code, message, response.status);
       }
 

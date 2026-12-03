@@ -19,7 +19,6 @@ import {
   ProfileCompletionResult,
   StudentEditableProfileInput,
 } from '@shared/types/profile';
-import { buildProfileSearchKeywords } from '@shared/utils/searchKeywords';
 import { sanitizeAvatarUrl, sanitizeHttpsUrl } from '@shared/utils/urlSanitizer';
 import { FIREBASE_COLLECTIONS, getMobileFirestore } from '../lib/firebase';
 
@@ -208,7 +207,6 @@ export const mobileUserRepository = {
       if (!snap.exists() || snap.data()?.profileActive !== true) {
         throw new Error('Only active verified student profiles can be updated.');
       }
-      const existing = snap.data() as StudentProfileDocument;
       const now = serverTimestamp();
       const batch = writeBatch(db);
       batch.update(profileRef, {
@@ -224,16 +222,6 @@ export const mobileUserRepository = {
         networkingOpen: input.networkingOpen,
         linkedinUrl: input.linkedinUrl,
         githubUrl: input.githubUrl,
-        searchKeywords: buildProfileSearchKeywords({
-          displayName: input.displayName,
-          headline: input.headline,
-          currentEducation: input.currentEducation,
-          skills: input.skills,
-          careerInterests: input.careerInterests,
-          branchCode: existing.branchCode,
-          departmentId: existing.departmentId,
-          batchId: existing.batchId,
-        }),
         updatedAt: now,
       });
       batch.update(doc(db, FIREBASE_COLLECTIONS.users, uid), {
@@ -260,7 +248,6 @@ export const mobileUserRepository = {
       if (!snap.exists() || snap.data()?.profileActive !== true) {
         throw new Error('Only active verified alumni profiles can be updated.');
       }
-      const existing = snap.data() as AlumniProfileDocument;
       const now = serverTimestamp();
       const batch = writeBatch(db);
       batch.update(profileRef, {
@@ -280,20 +267,6 @@ export const mobileUserRepository = {
         openToInternships: input.openToInternships,
         contactPermitted: input.contactPermitted,
         linkedinUrl: input.linkedinUrl,
-        searchKeywords: buildProfileSearchKeywords({
-          displayName: input.displayName,
-          headline: input.headline,
-          currentRole: input.currentRole,
-          company: input.company,
-          industry: input.industry,
-          location: input.location,
-          country: input.country,
-          skills: input.skills,
-          mentorTopics: input.mentorTopics,
-          branchCode: existing.branchCode,
-          departmentId: existing.departmentId,
-          batchId: existing.batchId,
-        }),
         updatedAt: now,
       });
       batch.update(doc(db, FIREBASE_COLLECTIONS.users, uid), {
