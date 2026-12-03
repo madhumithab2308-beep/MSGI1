@@ -100,6 +100,35 @@ service firebase.storage {
       allow delete: if isAdmin();
     }
 
+    // Community post attachments: verified active owners only, image-only, <= 5 MB, no directory listing.
+    match /post-media/{uid}/{fileName} {
+      allow get: if isVerifiedMember();
+      allow list: if false;
+      allow write: if isOwner(uid)
+        && isVerifiedMember()
+        && validImageFileName(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if (isOwner(uid) && isVerifiedMember()) || isAdmin();
+    }
+
+    // Event banner images: verified active owners only, image-only, <= 5 MB, no directory listing.
+    // Event publishing authorization is enforced authoritatively by Cloud Functions / Firestore rules.
+    match /event-banners/{uid}/{fileName} {
+      allow get: if isVerifiedMember();
+      allow list: if false;
+      allow write: if isOwner(uid)
+        && isVerifiedMember()
+        && validImageFileName(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if (isOwner(uid) && isVerifiedMember()) || isAdmin();
+    }
+
     // Default deny
     match /{allPaths=**} {
       allow read, write: if false;

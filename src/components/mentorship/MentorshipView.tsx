@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -70,6 +70,8 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [isSubmittingBooking, setIsSubmittingBooking] = useState(false);
   const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
+  const mentorSeqRef = useRef(0);
+  const loadingMoreMentorsRef = useRef(false);
 
   const closeBookingModal = useCallback(() => {
     setBookingMentor(null);
@@ -93,22 +95,33 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({
   }, [searchInput]);
 
   const loadMentors = useCallback(async () => {
+    const seq = ++mentorSeqRef.current;
+    loadingMoreMentorsRef.current = false;
     setIsLoading(true);
+    setIsLoadingMore(false);
     setErrorMsg(null);
+    setMentors([]);
+    setCursor({});
+    setHasMore(false);
     try {
       const page = await mentorshipRepository.listAvailableMentors({
         branchCode: selectedBranch,
         search: debouncedSearch || undefined,
         pageSize: 12,
       });
+      if (seq !== mentorSeqRef.current) return;
       setMentors(page.items.filter((m) => m.uid !== currentUid));
       setHasMore(page.hasMore);
       setCursor(page.nextCursor);
     } catch (err) {
+      if (seq !== mentorSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load available mentors.');
       setMentors([]);
+      setHasMore(false);
     } finally {
-      setIsLoading(false);
+      if (seq === mentorSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [currentUid, debouncedSearch, selectedBranch]);
 
@@ -117,7 +130,9 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({
   }, [loadMentors]);
 
   const handleLoadMore = async () => {
-    if (!hasMore || isLoadingMore) return;
+    if (!hasMore || loadingMoreMentorsRef.current || isLoadingMore) return;
+    const seq = mentorSeqRef.current;
+    loadingMoreMentorsRef.current = true;
     setIsLoadingMore(true);
     try {
       const page = await mentorshipRepository.listAvailableMentors({
@@ -126,6 +141,7 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({
         pageSize: 12,
         cursor,
       });
+      if (seq !== mentorSeqRef.current) return;
       setMentors((prev) => {
         const seen = new Set(prev.map((m) => m.uid));
         return [
@@ -136,12 +152,14 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({
       setHasMore(page.hasMore);
       setCursor(page.nextCursor);
     } catch (err) {
+      if (seq !== mentorSeqRef.current) return;
       onNotice?.(
         'Load Failed',
         err instanceof Error ? err.message : 'Could not load more mentors.',
         'warning'
       );
     } finally {
+      loadingMoreMentorsRef.current = false;
       setIsLoadingMore(false);
     }
   };
@@ -541,6 +559,36 @@ export const MentorshipView: React.FC<MentorshipViewProps> = ({
               </div>
             )}
           </>
+        ) : hasMore ? (
+          <div className="bg-white rounded-3xl p-10 border border-dashed border-amber-200 text-center space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">
+              No mentors matched in the initial batch
+            </h3>
+            <p className="text-xs text-slate-500">
+              Additional mentor profiles remain in Cloud Firestore. Continue searching or reset filters.
+            </p>
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={isLoadingMore}
+                onClick={() => void handleLoadMore()}
+                className="px-4 py-2 rounded-xl bg-[#09285C] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                {isLoadingMore ? 'Searching...' : 'Continue Searching'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBranch('All');
+                  setSearchInput('');
+                  setDebouncedSearch('');
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            </div>
+          </div>
         ) : (
           <EmptyState
             icon={<Sparkles className="w-6 h-6" />}

@@ -22,7 +22,14 @@ export type RateLimitedAction =
   | 'cancelConnectionRequest'
   | 'submitMentorshipRequest'
   | 'respondToMentorshipRequest'
-  | 'cancelMentorshipRequest';
+  | 'cancelMentorshipRequest'
+  | 'reportContent'
+  | 'resolveContentReport'
+  | 'enableAlumniLocationSharing'
+  | 'updateAlumniLocation'
+  | 'disableAlumniLocationSharing'
+  | 'getAlumniMapDiscovery'
+  | 'reconcileGeoChapterSummaries';
 
 export const RATE_LIMIT_CONFIGS: Record<RateLimitedAction, RateLimitConfig> = {
   submitInstitutionalVerification: {
@@ -88,6 +95,41 @@ export const RATE_LIMIT_CONFIGS: Record<RateLimitedAction, RateLimitConfig> = {
   cancelMentorshipRequest: {
     maxAttempts: 20,
     windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  reportContent: {
+    maxAttempts: 10,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 15 * 60 * 1000,
+  },
+  resolveContentReport: {
+    maxAttempts: 40,
+    windowMs: 5 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  enableAlumniLocationSharing: {
+    maxAttempts: 10,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 15 * 60 * 1000,
+  },
+  updateAlumniLocation: {
+    maxAttempts: 20,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 10 * 60 * 1000,
+  },
+  disableAlumniLocationSharing: {
+    maxAttempts: 20,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  getAlumniMapDiscovery: {
+    maxAttempts: 60,
+    windowMs: 5 * 60 * 1000,
+    cooldownMs: 2 * 60 * 1000,
+  },
+  reconcileGeoChapterSummaries: {
+    maxAttempts: 10,
+    windowMs: 10 * 60 * 1000,
     cooldownMs: 5 * 60 * 1000,
   },
 };

@@ -28,6 +28,10 @@ export interface DashboardNetworkSummary {
   suggestedProfiles: DirectoryMemberCard[];
 }
 
+export type DashboardSummaryIdentity = Pick<PortalIdentity, 'uid' | 'userRole' | 'branchCode'>;
+
+const SUMMARY_CACHE_TTL_MS = 60_000;
+
 function formatNotificationTime(createdAt: unknown): string {
   if (
     typeof createdAt === 'object' &&
@@ -77,7 +81,56 @@ function mapNotificationDoc(docSnap: QueryDocumentSnapshot): NotificationItem {
 const notificationsHub = new FirestoreSubscriptionHub<NotificationItem>();
 
 export class FirestoreDashboardRepository {
-  async loadNetworkSummary(identity: PortalIdentity): Promise<DashboardNetworkSummary> {
+  private summaryCache = new Map<
+    string,
+    { summary: DashboardNetworkSummary; cachedAt: number }
+  >();
+  private summaryInFlight = new Map<
+    string,
+    { token: object; promise: Promise<DashboardNetworkSummary> }
+  >();
+  private cacheEpoch = 0;
+
+  clearSummaryCache(): void {
+    this.cacheEpoch += 1;
+    this.summaryCache.clear();
+    this.summaryInFlight.clear();
+  }
+
+  async loadNetworkSummary(
+    identity: DashboardSummaryIdentity,
+    options?: { forceRefresh?: boolean }
+  ): Promise<DashboardNetworkSummary> {
+    const cacheKey = `${identity.uid}:${identity.userRole}:${identity.branchCode}`;
+    const cached = this.summaryCache.get(cacheKey);
+    if (!options?.forceRefresh && cached && Date.now() - cached.cachedAt < SUMMARY_CACHE_TTL_MS) {
+      return cached.summary;
+    }
+
+    if (!options?.forceRefresh) {
+      const existingInFlight = this.summaryInFlight.get(cacheKey);
+      if (existingInFlight) {
+        return existingInFlight.promise;
+      }
+    }
+
+    const startEpoch = this.cacheEpoch;
+    const token = {};
+    const loadPromise = this.fetchNetworkSummary(identity, cacheKey, startEpoch).finally(() => {
+      if (this.summaryInFlight.get(cacheKey)?.token === token) {
+        this.summaryInFlight.delete(cacheKey);
+      }
+    });
+
+    this.summaryInFlight.set(cacheKey, { token, promise: loadPromise });
+    return loadPromise;
+  }
+
+  private async fetchNetworkSummary(
+    identity: DashboardSummaryIdentity,
+    cacheKey: string,
+    startEpoch: number
+  ): Promise<DashboardNetworkSummary> {
     try {
       const db = await getFirebaseFirestore();
       const alumniCol = collection(db, FIREBASE_COLLECTIONS.alumniProfiles);
@@ -116,7 +169,7 @@ export class FirestoreDashboardRepository {
         ),
       ]);
 
-      let suggestedProfiles = suggestionsPage.items.filter((m) => m.uid !== identity.uid);
+      const suggestedProfiles = suggestionsPage.items.filter((m) => m.uid !== identity.uid);
       if (suggestedProfiles.length < 4) {
         const broadPage = await directoryRepository.queryDirectoryPage(
           { audience: identity.userRole === 'student' ? 'alumni' : 'all' },
@@ -142,13 +195,17 @@ export class FirestoreDashboardRepository {
         branchCounts[code] = count;
       }
 
-      return {
+      const summary: DashboardNetworkSummary = {
         verifiedAlumniCount: verifiedAlumniAgg.data().count,
         verifiedStudentsCount: verifiedStudentsAgg.data().count,
         activeMentorsCount: activeMentorsAgg.data().count,
         branchCounts,
         suggestedProfiles: suggestedProfiles.slice(0, 6),
       };
+      if (this.cacheEpoch === startEpoch) {
+        this.summaryCache.set(cacheKey, { summary, cachedAt: Date.now() });
+      }
+      return summary;
     } catch (err) {
       throw new Error(mapFirestoreError(err, 'Unable to load dashboard summary.'));
     }

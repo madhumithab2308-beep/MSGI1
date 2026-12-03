@@ -141,3 +141,70 @@ export const respondToMentorshipRequestSchema = z.object({
 export const cancelMentorshipRequestSchema = z.object({
   requestId: z.string().trim().min(4).max(260),
 });
+
+export const reportTargetTypeSchema = z.enum(['profile']);
+
+export const reportReasonSchema = z.enum([
+  'harassment',
+  'spam',
+  'impersonation',
+  'inappropriate_content',
+  'misinformation',
+  'other',
+]);
+
+export const reportContentSchema = z.object({
+  targetType: reportTargetTypeSchema,
+  targetId: z.string().trim().min(4).max(160),
+  reason: reportReasonSchema,
+  details: z.string().trim().min(5).max(800),
+});
+
+export const resolveContentReportSchema = z.object({
+  reportId: z.string().trim().min(4).max(160),
+  decision: z.enum(['dismiss', 'acknowledge']),
+  resolutionNote: z.string().trim().min(3).max(600),
+});
+
+export const enableAlumniLocationSharingSchema = z
+  .object({
+    countryCode: z.string().trim().min(2).max(4).regex(/^[A-Z]{2,4}$/, 'Invalid country code'),
+    regionCode: z.string().trim().min(2).max(16).regex(/^[A-Z0-9-]+$/, 'Invalid region code'),
+    cityId: z.string().trim().min(3).max(64).regex(/^[a-z0-9-]+$/, 'Invalid city identifier'),
+    consentAccepted: z.literal(true),
+  })
+  .strict();
+
+export const updateAlumniLocationSchema = z
+  .object({
+    countryCode: z.string().trim().min(2).max(4).regex(/^[A-Z]{2,4}$/, 'Invalid country code'),
+    regionCode: z.string().trim().min(2).max(16).regex(/^[A-Z0-9-]+$/, 'Invalid region code'),
+    cityId: z.string().trim().min(3).max(64).regex(/^[a-z0-9-]+$/, 'Invalid city identifier'),
+  })
+  .strict();
+
+export const disableAlumniLocationSharingSchema = z.object({}).strict().default({});
+
+export const getAlumniMapDiscoverySchema = z
+  .object({
+    countryCode: z.string().trim().min(2).max(8).optional(),
+    regionCode: z.string().trim().min(2).max(20).optional(),
+    cityId: z.string().trim().min(3).max(64).optional(),
+    pageSize: z.number().int().min(1).max(30).optional().default(25),
+    cursor: z
+      .string()
+      .trim()
+      .min(16)
+      .max(4096)
+      .regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/, 'Invalid pagination cursor format.')
+      .optional(),
+    includeMyLocation: z.boolean().optional().default(true),
+  })
+  .strict();
+
+export const reconcileGeoChapterSummariesSchema = z
+  .object({
+    cityId: z.string().trim().min(3).max(64).regex(/^[a-z0-9-]+$/, 'Invalid city identifier').optional(),
+  })
+  .strict()
+  .default({});

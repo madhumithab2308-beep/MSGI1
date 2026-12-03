@@ -19,7 +19,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleMentorship,
   onLogoutClick,
 }) => {
-  const canManageAlumniVisibility = identity.userRole === 'alumni' || identity.userRole === 'admin';
+  const canManageAlumniVisibility =
+    identity.userRole === 'alumni' ||
+    (identity.userRole === 'admin' && Boolean(identity.hasAlumniProfile));
+  const isAdminWithoutAlumniProfile =
+    identity.userRole === 'admin' && !identity.hasAlumniProfile;
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -92,6 +96,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {identity.isMentor ? 'Accepting' : 'Paused'}
             </button>
           </div>
+        </div>
+      )}
+
+      {isAdminWithoutAlumniProfile && (
+        <div className="bg-white rounded-3xl p-6 border border-slate-200/90 shadow-sm space-y-2">
+          <h2 className="text-sm font-bold text-slate-900">
+            Directory &amp; Mentorship Preferences
+          </h2>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Your administrator account does not have a public alumni directory profile. Contact
+            visibility and 1:1 mentorship availability toggles apply only to accounts with an active
+            alumni profile.
+          </p>
         </div>
       )}
 

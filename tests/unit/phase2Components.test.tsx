@@ -57,6 +57,8 @@ import { ProfileView } from '../../src/components/profile/ProfileView';
 import { AlumniDirectoryView } from '../../src/components/directory/AlumniDirectoryView';
 import { MentorshipView } from '../../src/components/mentorship/MentorshipView';
 import { DashboardView } from '../../src/components/dashboard/DashboardView';
+import { SettingsView } from '../../src/components/settings/SettingsView';
+import { NotificationsView } from '../../src/components/notifications/NotificationsView';
 import { PortalIdentity } from '../../src/types/auth';
 import { DirectoryMemberCard } from '../../src/types/directory';
 import { ConnectionRequestDocument } from '../../src/types/connection';
@@ -180,7 +182,12 @@ describe('Phase 2 Real Firestore UI Integration', () => {
         'stu-1',
         expect.objectContaining({
           bio: 'Updated Firestore bio for final year CSE.',
-        })
+        }),
+        {
+          branchCode: 'MSEC',
+          departmentId: 'CSE',
+          batchId: 'MSEC-2022-2026',
+        }
       );
     });
     expect(onProfileSaved).toHaveBeenCalled();
@@ -372,5 +379,129 @@ describe('Phase 2 Real Firestore UI Integration', () => {
     expect(
       await screen.findByText(/No verified MSEC alumni matched your search or filters/i)
     ).toBeInTheDocument();
+  });
+
+  it('shows Continue Searching when directory scan limit yields 0 items with more batches remaining and resets on filter change', async () => {
+    const user = userEvent.setup();
+    const continueCursor = { alumniCursor: 'alum:alum-40' };
+
+    repoMocks.queryDirectoryPage
+      .mockResolvedValueOnce({
+        items: [],
+        hasMore: true,
+        scannedExhausted: false,
+        nextCursor: continueCursor,
+      })
+      .mockResolvedValueOnce({
+        items: [mentorCard],
+        hasMore: false,
+        scannedExhausted: true,
+        nextCursor: {},
+      })
+      .mockResolvedValueOnce({
+        items: [{ ...mentorCard, uid: 'alum-2', displayName: 'Deepak K' }],
+        hasMore: false,
+        scannedExhausted: true,
+        nextCursor: {},
+      });
+
+    render(
+      <AlumniDirectoryView
+        currentUid="stu-1"
+        connectionsByPartnerUid={{}}
+        onSendConnection={vi.fn().mockResolvedValue(undefined)}
+        onCancelConnection={vi.fn().mockResolvedValue(undefined)}
+        onAcceptConnection={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const continueBtn = await screen.findByRole('button', { name: /Continue Searching/i });
+    expect(screen.queryByText(/No matching verified members found/i)).not.toBeInTheDocument();
+
+    await user.click(continueBtn);
+    expect(await screen.findByText('Priya Ramaswamy')).toBeInTheDocument();
+
+    // Changing search filter resets pagination cursor and renders fresh results
+    const searchInput = screen.getByPlaceholderText(/Search by name/i);
+    await user.type(searchInput, 'Deepak');
+
+    expect(await screen.findByText('Deepak K')).toBeInTheDocument();
+    expect(screen.queryByText('Priya Ramaswamy')).not.toBeInTheDocument();
+  });
+
+  it('hides alumni toggles and shows guidance for admin without alumni profile, while enabling toggles for promoted admin', async () => {
+    const user = userEvent.setup();
+    const adminOnlyIdentity: PortalIdentity = {
+      ...studentIdentity,
+      uid: 'admin-only-1',
+      displayName: 'MSGI Registrar',
+      role: 'Portal Administrator',
+      userRole: 'admin',
+      hasAlumniProfile: false,
+    };
+
+    const { rerender } = render(
+      <SettingsView
+        identity={adminOnlyIdentity}
+        isEmailVerified={true}
+        onRefreshClaims={vi.fn().mockResolvedValue(undefined)}
+        onToggleContactPermission={vi.fn()}
+        onToggleMentorship={vi.fn()}
+        onLogoutClick={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.getByText(/Your administrator account does not have a public alumni directory profile/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Visible|Restricted/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Accepting|Paused/i })).not.toBeInTheDocument();
+
+    const onToggleContact = vi.fn();
+    const onToggleMentorship = vi.fn();
+    rerender(
+      <SettingsView
+        identity={{
+          ...adminOnlyIdentity,
+          uid: 'admin-promoted-1',
+          hasAlumniProfile: true,
+          contactPermitted: true,
+          isMentor: false,
+        }}
+        isEmailVerified={true}
+        onRefreshClaims={vi.fn().mockResolvedValue(undefined)}
+        onToggleContactPermission={onToggleContact}
+        onToggleMentorship={onToggleMentorship}
+        onLogoutClick={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /Visible/i }));
+    await user.click(screen.getByRole('button', { name: /Paused/i }));
+    expect(onToggleContact).toHaveBeenCalledTimes(1);
+    expect(onToggleMentorship).toHaveBeenCalledTimes(1);
+  });
+
+  it('displays non-sensitive ErrorState with retry action in NotificationsView when sync fails', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+
+    render(
+      <NotificationsView
+        notifications={[]}
+        error="Permission denied while loading alerts."
+        onRetry={onRetry}
+        onMarkAsRead={vi.fn()}
+        onMarkAllAsRead={vi.fn()}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Unable to Sync Notifications')).toBeInTheDocument();
+    expect(screen.getByText('Permission denied while loading alerts.')).toBeInTheDocument();
+    expect(screen.queryByText('No notifications')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Try Again/i }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });

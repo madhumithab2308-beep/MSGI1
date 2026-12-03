@@ -60,6 +60,7 @@ const PortalShell: React.FC = () => {
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       <Suspense fallback={<LoadingState label="Loading MSGI One Portal..." />}>
         <AuthenticatedPortal
+          key={identity.uid}
           identity={identity}
           onAddToast={addToast}
           onLogout={() => {

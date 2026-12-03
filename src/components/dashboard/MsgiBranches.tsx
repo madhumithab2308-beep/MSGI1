@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
   Building2,
@@ -18,7 +18,7 @@ import { MSGI_BRANCHES } from '../../data/msgiBranches';
 import { directoryRepository } from '../../services/firestore/directoryRepository';
 import { MsgiBranchCode } from '../../types';
 import { ConnectionRequestDocument } from '../../types/connection';
-import { DirectoryMemberCard } from '../../types/directory';
+import { DirectoryCursor, DirectoryMemberCard } from '../../types/directory';
 import { sanitizeAvatarUrl } from '../../utils/urlSanitizer';
 import { ErrorState, LoadingState } from '../common/StateViews';
 import { MemberDetailModal } from '../directory/MemberDetailModal';
@@ -50,10 +50,15 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
   const [onlyPermittedContacts, setOnlyPermittedContacts] = useState(false);
 
   const [branchAlumni, setBranchAlumni] = useState<DirectoryMemberCard[]>([]);
+  const [nextCursor, setNextCursor] = useState<DirectoryCursor>({});
+  const [hasMore, setHasMore] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedMember, setSelectedMember] = useState<DirectoryMemberCard | null>(null);
   const [busyUid, setBusyUid] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+  const loadingMoreRef = useRef(false);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250);
@@ -66,8 +71,14 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
   );
 
   const loadBranchAlumni = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    loadingMoreRef.current = false;
     setIsLoading(true);
+    setIsLoadingMore(false);
     setErrorMsg(null);
+    setBranchAlumni([]);
+    setNextCursor({});
+    setHasMore(false);
     try {
       const yearNum = selectedYear !== 'All' ? Number(selectedYear) : 'All';
       const page = await directoryRepository.queryDirectoryPage(
@@ -81,12 +92,19 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
         },
         9
       );
+      if (seq !== requestSeqRef.current) return;
       setBranchAlumni(page.items);
+      setHasMore(page.hasMore);
+      setNextCursor(page.nextCursor);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load branch alumni.');
       setBranchAlumni([]);
+      setHasMore(false);
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [
     debouncedSearch,
@@ -95,6 +113,41 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
     selectedDepartment,
     selectedYear,
   ]);
+
+  const handleLoadMoreBranch = async () => {
+    if (!hasMore || loadingMoreRef.current || isLoadingMore) return;
+    const seq = requestSeqRef.current;
+    loadingMoreRef.current = true;
+    setIsLoadingMore(true);
+    try {
+      const yearNum = selectedYear !== 'All' ? Number(selectedYear) : 'All';
+      const page = await directoryRepository.queryDirectoryPage(
+        {
+          audience: 'alumni',
+          branchCode: selectedBranchCode,
+          departmentId: selectedDepartment !== 'All' ? selectedDepartment : undefined,
+          graduationYear: typeof yearNum === 'number' && !Number.isNaN(yearNum) ? yearNum : 'All',
+          onlyPermittedContacts,
+          search: debouncedSearch || undefined,
+        },
+        9,
+        nextCursor
+      );
+      if (seq !== requestSeqRef.current) return;
+      setBranchAlumni((prev) => {
+        const seen = new Set(prev.map((m) => m.uid));
+        return [...prev, ...page.items.filter((m) => !seen.has(m.uid))];
+      });
+      setHasMore(page.hasMore);
+      setNextCursor(page.nextCursor);
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load more branch alumni.');
+    } finally {
+      loadingMoreRef.current = false;
+      setIsLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     void Promise.resolve().then(() => loadBranchAlumni());
@@ -353,6 +406,7 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
           onRetry={() => void loadBranchAlumni()}
         />
       ) : branchAlumni.length > 0 ? (
+        <>
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {branchAlumni.map((person) => {
             const isSelf = person.uid === currentUid;
@@ -486,6 +540,47 @@ export const MsgiBranches: React.FC<MsgiBranchesProps> = ({
               </article>
             );
           })}
+        </div>
+        {hasMore && (
+          <div className="flex justify-center pt-2">
+            <button
+              type="button"
+              disabled={isLoadingMore}
+              onClick={() => void handleLoadMoreBranch()}
+              className="px-5 py-2 rounded-xl bg-white border border-slate-200 hover:border-[#164B91] text-xs font-bold text-[#09285C] cursor-pointer disabled:opacity-60"
+            >
+              {isLoadingMore ? 'Loading more alumni...' : `Load More ${selectedBranch.code} Alumni`}
+            </button>
+          </div>
+        )}
+        </>
+      ) : hasMore ? (
+        <div className="rounded-2xl border border-dashed border-blue-200 bg-blue-50/30 py-10 px-4 text-center space-y-2">
+          <p className="text-sm font-bold text-slate-800">
+            No {selectedBranch.code} alumni matched in the initial batch
+          </p>
+          <p className="text-xs text-slate-500">
+            More verified {selectedBranch.code} profiles remain in Cloud Firestore.
+          </p>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={isLoadingMore}
+              onClick={() => void handleLoadMoreBranch()}
+              className="px-4 py-2 rounded-xl bg-[#09285C] text-white text-xs font-bold cursor-pointer hover:bg-[#164B91] disabled:opacity-60"
+            >
+              {isLoadingMore ? 'Searching...' : 'Continue Searching'}
+            </button>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer hover:bg-slate-50"
+              >
+                Reset Filters
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 py-10 px-4 text-center space-y-2">

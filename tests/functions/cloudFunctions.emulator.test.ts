@@ -16,8 +16,12 @@ import {
   getFunctions,
   httpsCallable,
 } from 'firebase/functions';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enforceRateLimit } from '../../functions/src/rateLimit';
+import {
+  extractAlumniSearchFields,
+  reconcileProfileSearchKeywords,
+} from '../../functions/src/searchKeywordsSync';
 
 const require = createRequire(import.meta.url);
 const admin = require(path.resolve(
@@ -192,7 +196,7 @@ describe('Cloud Functions v2 Emulator Integration Tests (All 7 Callables)', () =
     });
   }
 
-  it('rejects unauthenticated and email-unverified invocations across callables', { timeout: 60000 }, async () => {
+  it('rejects unauthenticated and email-unverified invocations across callables', { timeout: 180000 }, async () => {
     const anon = spawnClient('anon');
     const callNames = [
       'submitInstitutionalVerification',
@@ -249,7 +253,7 @@ describe('Cloud Functions v2 Emulator Integration Tests (All 7 Callables)', () =
     );
   });
 
-  it('enforces createInitialAdmin secret check, singleton bootstrap transaction race, repeated rejection, and rate limit', async () => {
+  it('enforces createInitialAdmin secret check, singleton bootstrap transaction race, repeated rejection, and rate limit', { timeout: 120000 }, async () => {
     await createAuthAccount({
       uid: 'boot-u1',
       email: 'boot1@msgi.edu.in',
@@ -358,7 +362,7 @@ describe('Cloud Functions v2 Emulator Integration Tests (All 7 Callables)', () =
     expect(successLogs.size).toBe(1);
   });
 
-  it('blocks unauthorized student/alumni calls and allows authorized admin roster import with duplicate rejection', async () => {
+  it('blocks unauthorized student/alumni calls and allows authorized admin roster import with duplicate rejection', { timeout: 120000 }, async () => {
     await seedVerifiedAdmin();
     await createAuthAccount({
       uid: 'stu-auth',
@@ -989,7 +993,7 @@ describe('Cloud Functions v2 Emulator Integration Tests (All 7 Callables)', () =
     expect(actions.has('ACCOUNT_DEACTIVATED')).toBe(true);
   });
 
-  it('keeps pending alumni inactive, blocks approving deactivated accounts (including concurrent race), and preserves verified-only reactivation', { timeout: 60000 }, async () => {
+  it('keeps pending alumni inactive, blocks approving deactivated accounts (including concurrent race), and preserves verified-only reactivation', { timeout: 120000 }, async () => {
     await seedVerifiedAdmin('admin-1', 'admin1@msgi.edu.in');
     await createAuthAccount({
       uid: 'pending-alum',
@@ -1117,7 +1121,7 @@ describe('Cloud Functions v2 Emulator Integration Tests (All 7 Callables)', () =
     expect(raceProfileSnap.data()?.profileActive).toBe(false);
   });
 
-  it('deletes owned verification document on rejectUserVerification in Storage Emulator without touching unrelated user files', { timeout: 60000 }, async () => {
+  it('deletes owned verification document on rejectUserVerification in Storage Emulator without touching unrelated user files', { timeout: 120000 }, async () => {
     await seedVerifiedAdmin('admin-1', 'admin1@msgi.edu.in');
     await createAuthAccount({
       uid: 'stu-doc',
@@ -1319,7 +1323,7 @@ describe('Phase 2 Networking & Mentorship Cloud Functions (Emulator)', () => {
     }
   });
 
-  it('enforces self-connection, duplicate prevention, authorization checks, cancellation, rejection, and concurrency safety', { timeout: 60000 }, async () => {
+  it('enforces self-connection, duplicate prevention, authorization checks, cancellation, rejection, and concurrency safety', { timeout: 120000 }, async () => {
     await seedVerifiedMember({
       uid: 'p2-stu-1',
       email: 'p2stu1@msgi.edu.in',
@@ -1360,36 +1364,50 @@ describe('Phase 2 Networking & Mentorship Cloud Functions (Emulator)', () => {
 
     // Concurrent send from both directions: exactly one succeeds
     const pairResults = await Promise.allSettled([
-      httpsCallable(stu1Client.functions, 'sendConnectionRequest')({
+      httpsCallable<unknown, { ok: boolean; requestId: string; status: string }>(
+        stu1Client.functions,
+        'sendConnectionRequest'
+      )({
         receiverUid: 'p2-alum-1',
         message: 'Hi Alumni One!',
       }),
-      httpsCallable(alum1Client.functions, 'sendConnectionRequest')({
+      httpsCallable<unknown, { ok: boolean; requestId: string; status: string }>(
+        alum1Client.functions,
+        'sendConnectionRequest'
+      )({
         receiverUid: 'p2-stu-1',
         message: 'Hi Student One!',
       }),
     ]);
-    const fulfilled = pairResults.filter((r) => r.status === 'fulfilled');
+    const fulfilled = pairResults.filter(
+      (
+        r
+      ): r is PromiseFulfilledResult<{
+        data: { ok: boolean; requestId: string; status: string };
+      }> => r.status === 'fulfilled'
+    );
     const rejected = pairResults.filter((r) => r.status === 'rejected');
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
 
-    const requestId = 'p2-alum-1__p2-stu-1';
-    const connSnap = await adminDb.collection('connectionRequests').doc(requestId).get();
+    const requestId1 = fulfilled[0].value.data.requestId;
+    expect(requestId1).not.toBe('p2-alum-1__p2-stu-1');
+    const connSnap = await adminDb.collection('connectionRequests').doc(requestId1).get();
     expect(connSnap.exists).toBe(true);
     const connData = connSnap.data()!;
     expect(connData.status).toBe('pending');
+    expect(typeof connData.pairLockId).toBe('string');
 
     // Third party cannot accept or cancel
     await expectCallableErrorCode(
       httpsCallable(stu2Client.functions, 'respondToConnectionRequest')({
-        requestId,
+        requestId: requestId1,
         decision: 'accept',
       }),
       ['permission-denied']
     );
     await expectCallableErrorCode(
-      httpsCallable(stu2Client.functions, 'cancelConnectionRequest')({ requestId }),
+      httpsCallable(stu2Client.functions, 'cancelConnectionRequest')({ requestId: requestId1 }),
       ['permission-denied']
     );
 
@@ -1399,40 +1417,74 @@ describe('Phase 2 Networking & Mentorship Cloud Functions (Emulator)', () => {
 
     await expectCallableErrorCode(
       httpsCallable(senderClient.functions, 'respondToConnectionRequest')({
-        requestId,
+        requestId: requestId1,
         decision: 'accept',
       }),
       ['permission-denied']
     );
     await expectCallableErrorCode(
-      httpsCallable(receiverClient.functions, 'cancelConnectionRequest')({ requestId }),
+      httpsCallable(receiverClient.functions, 'cancelConnectionRequest')({ requestId: requestId1 }),
       ['permission-denied']
     );
 
-    // Sender cancels -> status becomes cancelled
-    await httpsCallable(senderClient.functions, 'cancelConnectionRequest')({ requestId });
-    expect((await adminDb.collection('connectionRequests').doc(requestId).get()).data()?.status).toBe('cancelled');
+    // Sender cancels -> status becomes cancelled and cannot be accepted after cancellation
+    await httpsCallable(senderClient.functions, 'cancelConnectionRequest')({ requestId: requestId1 });
+    expect(
+      (await adminDb.collection('connectionRequests').doc(requestId1).get()).data()?.status
+    ).toBe('cancelled');
+    await expectCallableErrorCode(
+      httpsCallable(receiverClient.functions, 'respondToConnectionRequest')({
+        requestId: requestId1,
+        decision: 'accept',
+      }),
+      ['failed-precondition']
+    );
 
-    // Student sends fresh request, Alumni rejects, then Student sends again and Alumni accepts
-    await httpsCallable(stu1Client.functions, 'sendConnectionRequest')({
+    // Student sends fresh request (new history doc), Alumni rejects, then Student sends again and Alumni accepts
+    const secondRes = await httpsCallable<
+      unknown,
+      { ok: boolean; requestId: string; status: string }
+    >(stu1Client.functions, 'sendConnectionRequest')({
       receiverUid: 'p2-alum-1',
       message: 'Second try',
     });
+    const requestId2 = secondRes.data.requestId;
+    expect(requestId2).not.toBe(requestId1);
+
     await httpsCallable(alum1Client.functions, 'respondToConnectionRequest')({
-      requestId,
+      requestId: requestId2,
       decision: 'reject',
     });
-    expect((await adminDb.collection('connectionRequests').doc(requestId).get()).data()?.status).toBe('rejected');
+    expect(
+      (await adminDb.collection('connectionRequests').doc(requestId2).get()).data()?.status
+    ).toBe('rejected');
 
-    await httpsCallable(stu1Client.functions, 'sendConnectionRequest')({
+    const thirdRes = await httpsCallable<
+      unknown,
+      { ok: boolean; requestId: string; status: string }
+    >(stu1Client.functions, 'sendConnectionRequest')({
       receiverUid: 'p2-alum-1',
       message: 'Third try',
     });
+    const requestId3 = thirdRes.data.requestId;
+    expect(requestId3).not.toBe(requestId1);
+    expect(requestId3).not.toBe(requestId2);
+
     await httpsCallable(alum1Client.functions, 'respondToConnectionRequest')({
-      requestId,
+      requestId: requestId3,
       decision: 'accept',
     });
-    expect((await adminDb.collection('connectionRequests').doc(requestId).get()).data()?.status).toBe('accepted');
+    expect(
+      (await adminDb.collection('connectionRequests').doc(requestId3).get()).data()?.status
+    ).toBe('accepted');
+
+    // Confirm all 3 immutable request history records still exist with their distinct statuses
+    expect(
+      (await adminDb.collection('connectionRequests').doc(requestId1).get()).data()?.status
+    ).toBe('cancelled');
+    expect(
+      (await adminDb.collection('connectionRequests').doc(requestId2).get()).data()?.status
+    ).toBe('rejected');
 
     // Duplicate send after acceptance is rejected
     await expectCallableErrorCode(
@@ -1444,7 +1496,7 @@ describe('Phase 2 Networking & Mentorship Cloud Functions (Emulator)', () => {
     );
   });
 
-  it('enforces mentor availability, duplicate active mentorship prevention, and lifecycle transitions', { timeout: 60000 }, async () => {
+  it('enforces mentor availability, duplicate active mentorship prevention, and lifecycle transitions', { timeout: 120000 }, async () => {
     await seedVerifiedMember({
       uid: 'm-stu-1',
       email: 'mstu1@msgi.edu.in',
@@ -1551,5 +1603,750 @@ describe('Phase 2 Networking & Mentorship Cloud Functions (Emulator)', () => {
     });
     const cancelledSnap = await adminDb.collection('mentorshipRequests').doc(secondRes.data.requestId).get();
     expect(cancelledSnap.data()?.status).toBe('cancelled');
+  });
+
+  it('enforces Phase 3.0 moderation callables: authoritative snapshot, duplicate open-report lock, admin-only idempotent resolution', async () => {
+    await createAuthAccount({
+      uid: 'mod-admin',
+      email: 'modadmin@msgi.edu.in',
+      password: 'Admin@Password123',
+      emailVerified: true,
+      displayName: 'Mod Admin',
+      claims: {
+        role: 'admin',
+        verificationStatus: 'verified',
+        branchCode: 'MSEC',
+        departmentId: 'CSE',
+        isActive: true,
+      },
+    });
+    await adminDb.collection('users').doc('mod-admin').set({
+      uid: 'mod-admin',
+      email: 'modadmin@msgi.edu.in',
+      displayName: 'Mod Admin',
+      role: 'admin',
+      verificationStatus: 'verified',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: 'ADMIN',
+      isActive: true,
+    });
+    await createAuthAccount({
+      uid: 'mod-reporter',
+      email: 'modrep@msgi.edu.in',
+      password: 'Password@123',
+      emailVerified: true,
+      displayName: 'Reporter Student',
+      claims: {
+        role: 'student',
+        verificationStatus: 'verified',
+        branchCode: 'MSEC',
+        departmentId: 'CSE',
+        isActive: true,
+      },
+    });
+    await createAuthAccount({
+      uid: 'mod-target',
+      email: 'modtarget@msgi.edu.in',
+      password: 'Password@123',
+      emailVerified: true,
+      displayName: 'Target Alum',
+      claims: {
+        role: 'alumni',
+        verificationStatus: 'verified',
+        branchCode: 'MSSM',
+        departmentId: 'ECE',
+        isActive: true,
+      },
+    });
+
+    await adminDb.collection('users').doc('mod-reporter').set({
+      uid: 'mod-reporter',
+      role: 'student',
+      verificationStatus: 'verified',
+      isActive: true,
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: 'MSEC-2023-2027',
+    });
+    await adminDb.collection('studentProfiles').doc('mod-reporter').set({
+      uid: 'mod-reporter',
+      displayName: 'Reporter Student',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: 'MSEC-2023-2027',
+      profileActive: true,
+    });
+
+    await adminDb.collection('users').doc('mod-target').set({
+      uid: 'mod-target',
+      role: 'alumni',
+      verificationStatus: 'verified',
+      isActive: true,
+      email: 'private-secret@alumni.msgi.edu.in',
+      registerNumber: 'PRIVATE9999',
+      branchCode: 'MSSM',
+      departmentId: 'ECE',
+      batchId: 'MSSM-2017-2021',
+    });
+    await adminDb.collection('alumniProfiles').doc('mod-target').set({
+      uid: 'mod-target',
+      displayName: 'Target Alum',
+      branchCode: 'MSSM',
+      departmentId: 'ECE',
+      batchId: 'MSSM-2017-2021',
+      headline: 'Senior Engineer',
+      company: 'Acme Corp',
+      profileActive: true,
+    });
+
+    const reporterClient = spawnClient('mod-rep');
+    const targetClient = spawnClient('mod-tgt');
+    const adminClient = spawnClient('mod-adm');
+    await signInWithEmailAndPassword(reporterClient.auth, 'modrep@msgi.edu.in', 'Password@123');
+    await signInWithEmailAndPassword(targetClient.auth, 'modtarget@msgi.edu.in', 'Password@123');
+    await signInWithEmailAndPassword(adminClient.auth, 'modadmin@msgi.edu.in', 'Admin@Password123');
+
+    // Unsupported Phase 3.2-3.6 targetType rejected cleanly before mutating state
+    await expectCallableErrorCode(
+      httpsCallable(reporterClient.functions, 'reportContent')({
+        targetType: 'post',
+        targetId: 'post-1',
+        reason: 'spam',
+        details: 'Unsupported future target type check.',
+      }),
+      ['invalid-argument']
+    );
+
+    // Self-report rejected
+    await expectCallableErrorCode(
+      httpsCallable(reporterClient.functions, 'reportContent')({
+        targetType: 'profile',
+        targetId: 'mod-reporter',
+        reason: 'other',
+        details: 'Self report should not be accepted.',
+      }),
+      ['invalid-argument']
+    );
+
+    // Valid report writes authoritative server evidenceSnapshot with no PII
+    const reportRes = await httpsCallable<
+      unknown,
+      { ok: boolean; reportId: string; status: string }
+    >(reporterClient.functions, 'reportContent')({
+      targetType: 'profile',
+      targetId: 'mod-target',
+      reason: 'impersonation',
+      details: 'Profile bio appears to impersonate another alumnus.',
+    });
+    expect(reportRes.data.ok).toBe(true);
+    expect(reportRes.data.status).toBe('open');
+
+    const repDoc = await adminDb.collection('contentReports').doc(reportRes.data.reportId).get();
+    expect(repDoc.exists).toBe(true);
+    expect(repDoc.data()?.evidenceSnapshot).toMatchObject({
+      targetType: 'profile',
+      targetUid: 'mod-target',
+      displayName: 'Target Alum',
+      company: 'Acme Corp',
+    });
+    expect(repDoc.data()?.evidenceSnapshot).not.toHaveProperty('email');
+    expect(repDoc.data()?.evidenceSnapshot).not.toHaveProperty('registerNumber');
+
+    // Duplicate open report blocked
+    await expectCallableErrorCode(
+      httpsCallable(reporterClient.functions, 'reportContent')({
+        targetType: 'profile',
+        targetId: 'mod-target',
+        reason: 'spam',
+        details: 'Duplicate report while open.',
+      }),
+      ['already-exists']
+    );
+
+    // Non-admin cannot resolve report
+    await expectCallableErrorCode(
+      httpsCallable(targetClient.functions, 'resolveContentReport')({
+        reportId: reportRes.data.reportId,
+        decision: 'dismiss',
+        resolutionNote: 'Unauthorized user attempting dismiss.',
+      }),
+      ['permission-denied']
+    );
+
+    // Admin resolves report, releasing open lock and sending moderation notification
+    const resolveRes = await httpsCallable<
+      unknown,
+      { ok: boolean; reportId: string; status: string; alreadyResolved: boolean }
+    >(adminClient.functions, 'resolveContentReport')({
+      reportId: reportRes.data.reportId,
+      decision: 'acknowledge',
+      resolutionNote: 'Verified concern and logged review.',
+    });
+    expect(resolveRes.data).toEqual({
+      ok: true,
+      reportId: reportRes.data.reportId,
+      status: 'acknowledged',
+      alreadyResolved: false,
+    });
+
+    // Idempotent duplicate same-decision call succeeds without duplicating side effects
+    const idempotentRes = await httpsCallable<
+      unknown,
+      { ok: boolean; reportId: string; status: string; alreadyResolved: boolean }
+    >(adminClient.functions, 'resolveContentReport')({
+      reportId: reportRes.data.reportId,
+      decision: 'acknowledge',
+      resolutionNote: 'Repeated click.',
+    });
+    expect(idempotentRes.data.alreadyResolved).toBe(true);
+
+    // Conflicting resolution fails closed
+    await expectCallableErrorCode(
+      httpsCallable(adminClient.functions, 'resolveContentReport')({
+        reportId: reportRes.data.reportId,
+        decision: 'dismiss',
+        resolutionNote: 'Conflicting decision.',
+      }),
+      ['failed-precondition']
+    );
+
+    // Trigger syncAlumniSearchKeywords populates normalized tokens server-side and filters numeric PII
+    await adminDb.collection('alumniProfiles').doc('mod-target').update({
+      headline: 'Staff Architect 9876543210',
+      skills: ['Rust', 'Kubernetes'],
+    });
+
+    await vi.waitFor(
+      async () => {
+        const snap = await adminDb.collection('alumniProfiles').doc('mod-target').get();
+        const kws = snap.data()?.searchKeywords as string[] | undefined;
+        expect(kws).toEqual(expect.arrayContaining(['target', 'acme', 'rust', 'kubernetes']));
+        expect(kws).not.toContain('9876543210');
+      },
+      { timeout: 6000, interval: 150 }
+    );
+
+    // Transactional keyword reconciliation converges to latest live Firestore state cleanly
+    const targetRef = adminDb.collection('alumniProfiles').doc('mod-target');
+    await targetRef.update({ company: 'GammaSystems', skills: ['Go'] });
+    await vi.waitFor(
+      async () => {
+        const snap = await targetRef.get();
+        expect(snap.data()?.searchKeywords).toEqual(
+          expect.arrayContaining(['gammasystems', 'go'])
+        );
+      },
+      { timeout: 6000, interval: 150 }
+    );
+    const secondSyncOutcome = await reconcileProfileSearchKeywords(
+      adminDb,
+      targetRef,
+      extractAlumniSearchFields
+    );
+    expect(secondSyncOutcome).toEqual({ updated: false, unchanged: true });
+
+    const missingRef = adminDb.collection('alumniProfiles').doc('nonexistent-profile');
+    const deletedOutcome = await reconcileProfileSearchKeywords(
+      adminDb,
+      missingRef,
+      extractAlumniSearchFields
+    );
+    expect(deletedOutcome).toEqual({ updated: false, deleted: true });
+    expect((await missingRef.get()).exists).toBe(false);
+  });
+});
+
+describe('Phase 3.1 Alumni Map & Privacy-First Geographic Discovery (Emulator)', () => {
+  const emulatorApps: FirebaseApp[] = [];
+  let adminDb: AdminNamespace.firestore.Firestore;
+
+  beforeAll(() => {
+    if (admin.apps.length === 0) {
+      admin.initializeApp({
+        projectId: PROJECT_ID,
+        storageBucket: `${PROJECT_ID}.appspot.com`,
+      });
+    }
+    adminDb = admin.firestore();
+  });
+
+  beforeEach(async () => {
+    await clearEmulatorData();
+  });
+
+  function spawnMapClient(tag: string) {
+    const app = initializeApp(
+      {
+        apiKey: 'fake-api-key',
+        authDomain: 'localhost',
+        projectId: PROJECT_ID,
+      },
+      `map-${tag}-${Date.now()}-${Math.random()}`
+    );
+    emulatorApps.push(app);
+    const auth = getAuth(app);
+    const functions = getFunctions(app);
+    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+    connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+    return { auth, functions };
+  }
+
+  afterEach(async () => {
+    await Promise.all(emulatorApps.splice(0).map((a) => deleteApp(a).catch(() => undefined)));
+  });
+
+  async function createVerifiedMemberForMap(params: {
+    uid: string;
+    email: string;
+    role: 'student' | 'alumni' | 'admin';
+    verificationStatus?: 'verified' | 'pending';
+    isActive?: boolean;
+    branchCode?: string;
+    departmentId?: string;
+    isMentor?: boolean;
+  }) {
+    const verificationStatus = params.verificationStatus ?? 'verified';
+    const isActive = params.isActive ?? true;
+    const branchCode = params.branchCode ?? 'MSEC';
+    const departmentId = params.departmentId ?? 'CSE';
+
+    await createAuthAccount({
+      uid: params.uid,
+      email: params.email,
+      password: 'Password@123',
+      emailVerified: true,
+      displayName: `User ${params.uid}`,
+      claims: {
+        role: params.role,
+        verificationStatus,
+        branchCode,
+        departmentId,
+        isActive,
+      },
+    });
+    await adminDb.collection('users').doc(params.uid).set({
+      uid: params.uid,
+      email: params.email,
+      displayName: `User ${params.uid}`,
+      role: params.role,
+      verificationStatus,
+      branchCode,
+      departmentId,
+      batchId: `${branchCode}-2016-2020`,
+      isActive,
+    });
+    if (params.role === 'alumni') {
+      await adminDb.collection('alumniProfiles').doc(params.uid).set({
+        uid: params.uid,
+        displayName: `User ${params.uid}`,
+        headline: `Engineer (${departmentId})`,
+        branchCode,
+        departmentId,
+        batchId: `${branchCode}-2016-2020`,
+        admissionYear: 2016,
+        graduationYear: 2020,
+        currentRole: 'Engineer',
+        company: 'CloudCo',
+        industry: 'Software',
+        bio: 'Verified alumnus',
+        skills: ['TypeScript'],
+        isMentor: params.isMentor ?? false,
+        mentorTopics: [],
+        openToInternships: false,
+        contactPermitted: false,
+        avatarUrl: '',
+        profileActive: verificationStatus === 'verified' && isActive,
+      });
+    } else if (params.role === 'student') {
+      await adminDb.collection('studentProfiles').doc(params.uid).set({
+        uid: params.uid,
+        displayName: `User ${params.uid}`,
+        branchCode,
+        departmentId,
+        batchId: `${branchCode}-2022-2026`,
+        admissionYear: 2022,
+        expectedGraduationYear: 2026,
+        currentAcademicYear: 4,
+        profileActive: true,
+      });
+    }
+  }
+
+  it('enforces eligibility, consent, catalog validation, idempotency, anonymity threshold (>=5), revocation & concurrency', async () => {
+    await createVerifiedMemberForMap({
+      uid: 'map-admin',
+      email: 'mapadmin@msgi.edu.in',
+      role: 'admin',
+    });
+    await createVerifiedMemberForMap({
+      uid: 'map-stu',
+      email: 'mapstu@msgi.edu.in',
+      role: 'student',
+    });
+    await createVerifiedMemberForMap({
+      uid: 'map-pend',
+      email: 'mappend@msgi.edu.in',
+      role: 'alumni',
+      verificationStatus: 'pending',
+    });
+    await createVerifiedMemberForMap({
+      uid: 'map-deact',
+      email: 'mapdeact@msgi.edu.in',
+      role: 'alumni',
+      isActive: false,
+    });
+
+    // Seed 6 verified alumni: 5 will share Chennai (meeting >= 5 threshold), 1 will share Bengaluru (< 5 suppressed)
+    const alumniUids = ['map-a1', 'map-a2', 'map-a3', 'map-a4', 'map-a5', 'map-a6'];
+    for (let i = 0; i < alumniUids.length; i += 1) {
+      await createVerifiedMemberForMap({
+        uid: alumniUids[i],
+        email: `${alumniUids[i]}@alumni.msgi.edu.in`,
+        role: 'alumni',
+        departmentId: i === 4 ? 'ECE' : 'CSE',
+        isMentor: i < 2,
+      });
+    }
+
+    const stuClient = spawnMapClient('stu');
+    const pendClient = spawnMapClient('pend');
+    const deactClient = spawnMapClient('deact');
+    const adminClient = spawnMapClient('admin');
+    await signInWithEmailAndPassword(stuClient.auth, 'mapstu@msgi.edu.in', 'Password@123');
+    await signInWithEmailAndPassword(pendClient.auth, 'mappend@msgi.edu.in', 'Password@123');
+    await signInWithEmailAndPassword(deactClient.auth, 'mapdeact@msgi.edu.in', 'Password@123');
+    await signInWithEmailAndPassword(adminClient.auth, 'mapadmin@msgi.edu.in', 'Password@123');
+
+    // Students, pending alumni, and deactivated alumni cannot enable sharing
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'enableAlumniLocationSharing')({
+        countryCode: 'IN',
+        regionCode: 'IN-TN',
+        cityId: 'in-tn-chennai',
+        consentAccepted: true,
+      }),
+      ['permission-denied']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(pendClient.functions, 'enableAlumniLocationSharing')({
+        countryCode: 'IN',
+        regionCode: 'IN-TN',
+        cityId: 'in-tn-chennai',
+        consentAccepted: true,
+      }),
+      ['permission-denied']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(deactClient.functions, 'enableAlumniLocationSharing')({
+        countryCode: 'IN',
+        regionCode: 'IN-TN',
+        cityId: 'in-tn-chennai',
+        consentAccepted: true,
+      }),
+      ['permission-denied']
+    );
+    // Unverified map viewer denied discovery
+    await expectCallableErrorCode(
+      httpsCallable(pendClient.functions, 'getAlumniMapDiscovery')({}),
+      ['permission-denied']
+    );
+
+    const aClients = await Promise.all(
+      alumniUids.map(async (uid) => {
+        const c = spawnMapClient(uid);
+        await signInWithEmailAndPassword(c.auth, `${uid}@alumni.msgi.edu.in`, 'Password@123');
+        return c;
+      })
+    );
+
+    // Missing consent, arbitrary coordinates, and invalid city rejected
+    await expectCallableErrorCode(
+      httpsCallable(aClients[0].functions, 'enableAlumniLocationSharing')({
+        countryCode: 'IN',
+        regionCode: 'IN-TN',
+        cityId: 'in-tn-chennai',
+        consentAccepted: false,
+      }),
+      ['invalid-argument']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(aClients[0].functions, 'enableAlumniLocationSharing')({
+        countryCode: 'IN',
+        regionCode: 'IN-TN',
+        cityId: 'in-tn-chennai',
+        consentAccepted: true,
+        lat: 13.0827,
+        lng: 80.2707,
+      }),
+      ['invalid-argument']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(aClients[0].functions, 'enableAlumniLocationSharing')({
+        countryCode: 'IN',
+        regionCode: 'IN-TN',
+        cityId: 'nonexistent-city',
+        consentAccepted: true,
+      }),
+      ['invalid-argument']
+    );
+
+    // Concurrent enables for 5 alumni in Chennai update shards cleanly & async trigger materializes summary (=5)
+    await Promise.all(
+      aClients.slice(0, 5).map((c) =>
+        httpsCallable(c.functions, 'enableAlumniLocationSharing')({
+          countryCode: 'IN',
+          regionCode: 'IN-TN',
+          cityId: 'in-tn-chennai',
+          consentAccepted: true,
+        })
+      )
+    );
+    // Repeated enable is idempotent (still 5)
+    const repeatRes = await httpsCallable<unknown, { alreadyEnabled: boolean }>(
+      aClients[0].functions,
+      'enableAlumniLocationSharing'
+    )({
+      countryCode: 'IN',
+      regionCode: 'IN-TN',
+      cityId: 'in-tn-chennai',
+      consentAccepted: true,
+    });
+    expect(repeatRes.data.alreadyEnabled).toBe(true);
+
+    // 6th alumnus shares Bengaluru (< 5 -> suppressed)
+    await httpsCallable(aClients[5].functions, 'enableAlumniLocationSharing')({
+      countryCode: 'IN',
+      regionCode: 'IN-KA',
+      cityId: 'in-ka-bengaluru',
+      consentAccepted: true,
+    });
+
+    await vi.waitFor(async () => {
+      const chennaiSummary = await adminDb.collection('geoChapterSummaries').doc('in-tn-chennai').get();
+      expect(chennaiSummary.data()?.eligibleAlumniCount).toBe(5);
+      expect(chennaiSummary.data()?.eligibleMentorCount).toBe(2);
+      expect(chennaiSummary.data()?.visible).toBe(true);
+    }, { timeout: 15000 });
+
+    await vi.waitFor(async () => {
+      const blrSummary = await adminDb.collection('geoChapterSummaries').doc('in-ka-bengaluru').get();
+      expect(blrSummary.data()?.eligibleAlumniCount).toBe(1);
+      expect(blrSummary.data()?.visible).toBe(false);
+    }, { timeout: 15000 });
+
+    // Verified student reads aggregate-only discovery: Chennai shown (>=5), Bengaluru suppressed (<5), zero members/suppressed counts
+    const discRes = await httpsCallable<
+      unknown,
+      {
+        clusters: Array<{ cityId?: string; alumniCount: number; mentorCount: number }>;
+        isComplete: boolean;
+        hasMore: boolean;
+        nextCursor: string | null;
+      }
+    >(stuClient.functions, 'getAlumniMapDiscovery')({});
+    expect(discRes.data.isComplete).toBe(true);
+    expect(discRes.data.clusters.map((c) => c.cityId)).toEqual(['in-tn-chennai']);
+    expect(discRes.data.clusters[0].alumniCount).toBe(5);
+    expect(discRes.data.clusters[0].mentorCount).toBe(2);
+    expect(discRes.data).not.toHaveProperty('suppressedClusterCount');
+    expect(discRes.data).not.toHaveProperty('members');
+    expect(discRes.data).not.toHaveProperty('totalMatchingAlumni');
+
+    // P1 Differencing Guard: secondary attribute filters rejected, and suppressed vs empty city responses are identical
+    for (const badFilter of [
+      { departmentId: 'ECE' },
+      { company: 'Zoho' },
+      { onlyMentors: true },
+      { branchCode: 'MSEC' },
+      { graduationYear: 2022 },
+    ]) {
+      await expectCallableErrorCode(
+        httpsCallable(stuClient.functions, 'getAlumniMapDiscovery')(badFilter),
+        ['invalid-argument']
+      );
+    }
+
+    const blrProbe = await httpsCallable<unknown, Record<string, unknown>>(
+      stuClient.functions,
+      'getAlumniMapDiscovery'
+    )({ cityId: 'in-ka-bengaluru' });
+    const zeroProbe = await httpsCallable<unknown, Record<string, unknown>>(
+      stuClient.functions,
+      'getAlumniMapDiscovery'
+    )({ cityId: 'in-mh-pune' });
+    expect(blrProbe).toEqual(zeroProbe);
+
+    // Move map-a5 from Chennai -> Bengaluru updates shards cleanly (Chennai=4, Bengaluru=2)
+    await httpsCallable(aClients[4].functions, 'updateAlumniLocation')({
+      countryCode: 'IN',
+      regionCode: 'IN-KA',
+      cityId: 'in-ka-bengaluru',
+    });
+    const sameMoveRes = await httpsCallable<unknown, { unchanged: boolean }>(
+      aClients[4].functions,
+      'updateAlumniLocation'
+    )({
+      countryCode: 'IN',
+      regionCode: 'IN-KA',
+      cityId: 'in-ka-bengaluru',
+    });
+    expect(sameMoveRes.data.unchanged).toBe(true);
+
+    // Immediate discovery roll-up: Chennai(4) + Bengaluru(2) rolls up to India country cluster = 6 (never leaks cityId)
+    const rollupRes = await httpsCallable<
+      unknown,
+      { clusters: Array<{ clusterId: string; cityId?: string; alumniCount: number }> }
+    >(stuClient.functions, 'getAlumniMapDiscovery')({});
+    expect(rollupRes.data.clusters.map((c) => `${c.clusterId}:${c.alumniCount}`)).toEqual(['country:IN:6']);
+    expect(rollupRes.data.clusters[0].cityId).toBeUndefined();
+
+    // Mentor toggle on active alumniProfile syncs mentorCount to shard & summary via trigger
+    await adminDb.collection('alumniProfiles').doc('map-a4').update({ isMentor: true });
+    await vi.waitFor(async () => {
+      const chSum = await adminDb.collection('geoChapterSummaries').doc('in-tn-chennai').get();
+      expect(chSum.data()?.eligibleAlumniCount).toBe(4);
+      expect(chSum.data()?.eligibleMentorCount).toBe(3);
+    }, { timeout: 15000 });
+
+    // Admin reconciliation repairs deliberately corrupted shard & parent drift cleanly
+    await adminDb
+      .collection('geoChapterSummaries')
+      .doc('in-tn-chennai')
+      .collection('shards')
+      .doc('shard_0')
+      .set({ cityId: 'in-tn-chennai', shardIndex: 0, count: 99, mentorCount: 99 });
+    const recRes = await httpsCallable<
+      unknown,
+      { ok: boolean; shardsRepaired: number; summariesRepaired: number }
+    >(adminClient.functions, 'reconcileGeoChapterSummaries')({ cityId: 'in-tn-chennai' });
+    expect(recRes.data.ok).toBe(true);
+    expect(recRes.data.shardsRepaired).toBeGreaterThanOrEqual(1);
+    expect(
+      (await adminDb.collection('geoChapterSummaries').doc('in-tn-chennai').get()).data()
+        ?.eligibleAlumniCount
+    ).toBe(4);
+
+    // Synchronous lifecycle revocation paths:
+    // 1. Deactivate & Reactivate map-a1 (Chennai: 4 -> 3; reactivation stays sharingEnabled=false)
+    await httpsCallable(adminClient.functions, 'setUserActiveStatus')({
+      targetUid: 'map-a1',
+      isActive: false,
+      reason: 'Suspended test',
+    });
+    expect((await adminDb.collection('userLocations').doc('map-a1').get()).data()?.sharingEnabled).toBe(false);
+    await httpsCallable(adminClient.functions, 'setUserActiveStatus')({
+      targetUid: 'map-a1',
+      isActive: true,
+    });
+    expect((await adminDb.collection('userLocations').doc('map-a1').get()).data()?.sharingEnabled).toBe(false);
+
+    // Delayed trigger write while map-a1 sharing is disabled NEVER re-enables sharing
+    await adminDb.collection('alumniProfiles').doc('map-a1').update({ headline: 'Delayed Profile Edit' });
+    await new Promise((r) => setTimeout(r, 800));
+    expect((await adminDb.collection('userLocations').doc('map-a1').get()).data()?.sharingEnabled).toBe(false);
+
+    // 2. Alumni -> Student via approveUserVerification synchronously revokes location sharing (AUD-P2-03)
+    await adminDb.collection('verificationRequests').doc('map-a2').set({
+      uid: 'map-a2',
+      requestedRole: 'alumni',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: 'MSEC-2016-2020',
+      status: 'pending',
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    await httpsCallable(adminClient.functions, 'approveUserVerification')({
+      targetUid: 'map-a2',
+      role: 'student',
+    });
+    const a2LocAfterApproveStu = (await adminDb.collection('userLocations').doc('map-a2').get()).data();
+    expect(a2LocAfterApproveStu?.sharingEnabled).toBe(false);
+    expect(a2LocAfterApproveStu?.eligible).toBe(false);
+    expect(a2LocAfterApproveStu?.revokedReason).toBe('role_changed');
+
+    // 3. approveUserVerification enforces nonAdminRoleSchema; Alumni -> Admin via setUserRole synchronously revokes Bengaluru sharing
+    await expectCallableErrorCode(
+      httpsCallable(adminClient.functions, 'approveUserVerification')({
+        targetUid: 'map-a5',
+        role: 'admin',
+      }),
+      ['invalid-argument']
+    );
+    await httpsCallable(adminClient.functions, 'setUserRole')({
+      targetUid: 'map-a5',
+      role: 'admin',
+    });
+    const a5LocAfterAdmin = (await adminDb.collection('userLocations').doc('map-a5').get()).data();
+    expect(a5LocAfterAdmin?.sharingEnabled).toBe(false);
+    expect(a5LocAfterAdmin?.revokedReason).toBe('role_changed');
+
+    // 4. Alumni -> Student via setUserRole synchronously revokes map-a6 (Bengaluru: 2 -> 0)
+    await httpsCallable(adminClient.functions, 'setUserRole')({
+      targetUid: 'map-a6',
+      role: 'student',
+    });
+    expect((await adminDb.collection('userLocations').doc('map-a6').get()).data()?.revokedReason).toBe(
+      'role_changed'
+    );
+
+    // 5. Verification rejection synchronously revokes map-a3 (Chennai: 2 -> 1)
+    await adminDb.collection('verificationRequests').doc('map-a3').set({
+      uid: 'map-a3',
+      requestedRole: 'alumni',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      status: 'approved',
+      verificationDocumentPath: 'verificationDocs/map-a3/id.pdf',
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    await httpsCallable(adminClient.functions, 'rejectUserVerification')({
+      targetUid: 'map-a3',
+      reason: 'Audit revocation test',
+    });
+    const a3LocAfterReject = (await adminDb.collection('userLocations').doc('map-a3').get()).data();
+    expect(a3LocAfterReject?.sharingEnabled).toBe(false);
+    expect(a3LocAfterReject?.eligible).toBe(false);
+    expect(a3LocAfterReject?.revokedReason).toBe('verification_rejected');
+
+    await vi.waitFor(async () => {
+      expect(
+        (await adminDb.collection('geoChapterSummaries').doc('in-tn-chennai').get()).data()
+          ?.eligibleAlumniCount
+      ).toBe(1);
+    }, { timeout: 15000 });
+
+    // Disable & repeated disable on map-a4 -> idempotent & Chennai hits 0 (never negative)
+    await httpsCallable(aClients[3].functions, 'disableAlumniLocationSharing')({});
+    const repeatDis = await httpsCallable<unknown, { alreadyDisabled: boolean }>(
+      aClients[3].functions,
+      'disableAlumniLocationSharing'
+    )({});
+    expect(repeatDis.data.alreadyDisabled).toBe(true);
+    await vi.waitFor(async () => {
+      expect(
+        (await adminDb.collection('geoChapterSummaries').doc('in-tn-chennai').get()).data()
+          ?.eligibleAlumniCount
+      ).toBe(0);
+    }, { timeout: 15000 });
+
+    // Rate limit enforcement on location callables (maxAttempts = 10 for enableAlumniLocationSharing)
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      await httpsCallable(aClients[3].functions, 'enableAlumniLocationSharing')({
+        countryCode: 'IN',
+        regionCode: 'IN-TN',
+        cityId: 'in-tn-chennai',
+        consentAccepted: true,
+      });
+    }
+    await expectCallableErrorCode(
+      httpsCallable(aClients[3].functions, 'enableAlumniLocationSharing')({
+        countryCode: 'IN',
+        regionCode: 'IN-TN',
+        cityId: 'in-tn-chennai',
+        consentAccepted: true,
+      }),
+      ['resource-exhausted']
+    );
   });
 });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Building,
   Check,
@@ -78,6 +78,9 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [selectedMember, setSelectedMember] = useState<DirectoryMemberCard | null>(null);
 
+  const requestSeqRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+
   useEffect(() => {
     const handle = window.setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
@@ -113,19 +116,29 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
   ]);
 
   const fetchFirstPage = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    loadingMoreRef.current = false;
     setIsLoading(true);
+    setIsLoadingMore(false);
     setErrorMsg(null);
+    setMembers([]);
+    setNextCursor({});
+    setHasMore(false);
     try {
       const result = await directoryRepository.queryDirectoryPage(buildFilters(), 12);
+      if (seq !== requestSeqRef.current) return;
       setMembers(result.items);
       setHasMore(result.hasMore);
       setNextCursor(result.nextCursor);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load directory profiles.');
       setMembers([]);
       setHasMore(false);
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [buildFilters]);
 
@@ -134,11 +147,14 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
   }, [fetchFirstPage]);
 
   const handleLoadMore = async () => {
-    if (!hasMore || isLoadingMore) return;
+    if (!hasMore || loadingMoreRef.current || isLoadingMore) return;
+    const seq = requestSeqRef.current;
+    loadingMoreRef.current = true;
     setIsLoadingMore(true);
     setErrorMsg(null);
     try {
       const result = await directoryRepository.queryDirectoryPage(buildFilters(), 12, nextCursor);
+      if (seq !== requestSeqRef.current) return;
       setMembers((prev) => {
         const seen = new Set(prev.map((m) => `${m.memberType}:${m.uid}`));
         const appended = result.items.filter((m) => !seen.has(`${m.memberType}:${m.uid}`));
@@ -147,8 +163,10 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
       setHasMore(result.hasMore);
       setNextCursor(result.nextCursor);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load more directory profiles.');
     } finally {
+      loadingMoreRef.current = false;
       setIsLoadingMore(false);
     }
   };
@@ -513,6 +531,36 @@ export const AlumniDirectoryView: React.FC<AlumniDirectoryViewProps> = ({
             </div>
           )}
         </>
+      ) : hasMore ? (
+        <div className="bg-white rounded-3xl p-10 border border-dashed border-blue-200 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-100 text-[#164B91] flex items-center justify-center mx-auto">
+            <Users className="w-6 h-6" />
+          </div>
+          <h3 className="text-sm font-bold text-slate-900">
+            No matches found in the initial scanned batch
+          </h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+            Additional verified records remain in Cloud Firestore. Continue searching the next
+            batch or adjust your filters.
+          </p>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={isLoadingMore}
+              onClick={() => void handleLoadMore()}
+              className="px-4 py-2 rounded-xl bg-[#09285C] hover:bg-[#164B91] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+            >
+              {isLoadingMore ? 'Searching more records...' : 'Continue Searching'}
+            </button>
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          </div>
+        </div>
       ) : (
         <EmptyState
           icon={<Users className="w-6 h-6" />}

@@ -1,5 +1,6 @@
-import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import { FIREBASE_COLLECTIONS, getFirebaseFirestore } from '../../config/firebase';
+import { UserRole } from '../../types';
 import { AlumniProfileDocument, PortalIdentity, StudentProfileDocument } from '../../types/auth';
 import {
   AlumniEditableProfileInput,
@@ -57,6 +58,24 @@ export function calculateProfileCompletion(identity: PortalIdentity): ProfileCom
 }
 
 export class FirestoreProfileRepository {
+  private async assertActiveProfileDoc(
+    collectionName: string,
+    uid: string,
+    missingMessage: string,
+    inactiveMessage: string
+  ) {
+    const db = await getFirebaseFirestore();
+    const profileRef = doc(db, collectionName, uid);
+    const snap = await getDoc(profileRef);
+    if (!snap.exists()) {
+      throw new Error(missingMessage);
+    }
+    if (snap.data()?.profileActive !== true) {
+      throw new Error(inactiveMessage);
+    }
+    return { db, profileRef };
+  }
+
   async getStudentProfile(uid: string): Promise<StudentProfileDocument | null> {
     try {
       const db = await getFirebaseFirestore();
@@ -79,7 +98,11 @@ export class FirestoreProfileRepository {
     }
   }
 
-  async updateStudentProfile(uid: string, rawInput: StudentEditableProfileInput): Promise<void> {
+  async updateStudentProfile(
+    uid: string,
+    rawInput: StudentEditableProfileInput,
+    _context?: { branchCode?: string; departmentId?: string; batchId?: string }
+  ): Promise<void> {
     const parsed = studentProfileEditSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new Error(formatValidationError(parsed.error));
@@ -87,7 +110,12 @@ export class FirestoreProfileRepository {
     const input = parsed.data;
 
     try {
-      const db = await getFirebaseFirestore();
+      const { db, profileRef } = await this.assertActiveProfileDoc(
+        FIREBASE_COLLECTIONS.studentProfiles,
+        uid,
+        'Active verified student profile record was not found.',
+        'Only active verified student profiles can be updated.'
+      );
       const batch = writeBatch(db);
       const now = serverTimestamp();
 
@@ -97,7 +125,7 @@ export class FirestoreProfileRepository {
         updatedAt: now,
       });
 
-      batch.update(doc(db, FIREBASE_COLLECTIONS.studentProfiles, uid), {
+      batch.update(profileRef, {
         displayName: input.displayName,
         avatarUrl: sanitizeHttpsUrl(input.avatarUrl) ?? '',
         headline: input.headline,
@@ -115,11 +143,18 @@ export class FirestoreProfileRepository {
 
       await batch.commit();
     } catch (err) {
+      if (err instanceof Error && err.message.includes('student profile')) {
+        throw err;
+      }
       throw new Error(mapFirestoreError(err, 'Failed to save student profile changes.'));
     }
   }
 
-  async updateAlumniProfile(uid: string, rawInput: AlumniEditableProfileInput): Promise<void> {
+  async updateAlumniProfile(
+    uid: string,
+    rawInput: AlumniEditableProfileInput,
+    _context?: { branchCode?: string; departmentId?: string; batchId?: string }
+  ): Promise<void> {
     const parsed = alumniProfileEditSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new Error(formatValidationError(parsed.error));
@@ -127,7 +162,12 @@ export class FirestoreProfileRepository {
     const input = parsed.data;
 
     try {
-      const db = await getFirebaseFirestore();
+      const { db, profileRef } = await this.assertActiveProfileDoc(
+        FIREBASE_COLLECTIONS.alumniProfiles,
+        uid,
+        'Active verified alumni profile record was not found.',
+        'Only active verified alumni profiles can be updated.'
+      );
       const batch = writeBatch(db);
       const now = serverTimestamp();
 
@@ -137,7 +177,7 @@ export class FirestoreProfileRepository {
         updatedAt: now,
       });
 
-      batch.update(doc(db, FIREBASE_COLLECTIONS.alumniProfiles, uid), {
+      batch.update(profileRef, {
         displayName: input.displayName,
         avatarUrl: sanitizeHttpsUrl(input.avatarUrl) ?? '',
         headline: input.headline,
@@ -159,6 +199,9 @@ export class FirestoreProfileRepository {
 
       await batch.commit();
     } catch (err) {
+      if (err instanceof Error && err.message.includes('alumni profile')) {
+        throw err;
+      }
       throw new Error(mapFirestoreError(err, 'Failed to save alumni profile changes.'));
     }
   }
@@ -235,6 +278,77 @@ export class FirestoreProfileRepository {
       await batch.commit();
     } catch (err) {
       throw new Error(mapFirestoreError(err, 'Failed to update account profile.'));
+    }
+  }
+
+  async updateProfileBio(uid: string, role: UserRole, bio: string): Promise<void> {
+    const cleanBio = bio.trim().slice(0, 1000);
+    const targetCollection =
+      role === 'student'
+        ? FIREBASE_COLLECTIONS.studentProfiles
+        : FIREBASE_COLLECTIONS.alumniProfiles;
+
+    try {
+      const { profileRef } = await this.assertActiveProfileDoc(
+        targetCollection,
+        uid,
+        role === 'admin'
+          ? 'Administrator accounts without an alumni directory profile cannot update a directory bio.'
+          : 'Active verified directory profile was not found.',
+        'Only active verified directory profiles can update bio details.'
+      );
+      await updateDoc(profileRef, {
+        bio: cleanBio,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('directory profile') || err.message.includes('directory bio'))
+      ) {
+        throw err;
+      }
+      throw new Error(mapFirestoreError(err, 'Failed to update profile bio.'));
+    }
+  }
+
+  async updateMentorshipAvailability(uid: string, isMentor: boolean): Promise<void> {
+    try {
+      const { profileRef } = await this.assertActiveProfileDoc(
+        FIREBASE_COLLECTIONS.alumniProfiles,
+        uid,
+        'An active verified alumni directory profile is required before toggling mentorship availability.',
+        'Only active verified alumni directory profiles can update mentorship availability.'
+      );
+      await updateDoc(profileRef, {
+        isMentor: Boolean(isMentor),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('alumni directory profile')) {
+        throw err;
+      }
+      throw new Error(mapFirestoreError(err, 'Failed to update mentorship availability.'));
+    }
+  }
+
+  async updateContactPermission(uid: string, contactPermitted: boolean): Promise<void> {
+    try {
+      const { profileRef } = await this.assertActiveProfileDoc(
+        FIREBASE_COLLECTIONS.alumniProfiles,
+        uid,
+        'An active verified alumni directory profile is required before toggling contact visibility.',
+        'Only active verified alumni directory profiles can update contact visibility.'
+      );
+      await updateDoc(profileRef, {
+        contactPermitted: Boolean(contactPermitted),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('alumni directory profile')) {
+        throw err;
+      }
+      throw new Error(mapFirestoreError(err, 'Failed to update contact visibility.'));
     }
   }
 }

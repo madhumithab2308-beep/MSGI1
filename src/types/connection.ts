@@ -4,6 +4,7 @@ export type ConnectionRequestStatus = 'pending' | 'accepted' | 'rejected' | 'can
 
 export interface ConnectionRequestDocument {
   requestId: string;
+  pairLockId?: string;
   participantUids: string[];
   senderUid: string;
   receiverUid: string;

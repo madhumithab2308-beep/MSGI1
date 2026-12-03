@@ -8,15 +8,35 @@ interface ListenerEntry<T> {
     onError: (message: string) => void;
   }>;
   latestItems: T[] | null;
-  lastError: string | null;
 }
+
+const registeredHubs = new Set<FirestoreSubscriptionHub<unknown>>();
 
 /**
  * Ref-counted real-time listener hub that guarantees at most one active Firestore
  * `onSnapshot` per key (e.g., `connections:uid`) and unsubscribes on final unmount.
+ * Failed listeners evict their entry so subsequent subscribers can establish a fresh stream.
  */
 export class FirestoreSubscriptionHub<T> {
   private readonly entries = new Map<string, ListenerEntry<T>>();
+
+  constructor() {
+    registeredHubs.add(this as unknown as FirestoreSubscriptionHub<unknown>);
+  }
+
+  clearAll(): void {
+    const activeEntries = Array.from(this.entries.entries());
+    this.entries.clear();
+    for (const [, entry] of activeEntries) {
+      entry.subscribers.clear();
+      try {
+        entry.unsubscribe?.();
+      } catch {
+        // Ensure listener teardown failures cannot break sign-out cleanup.
+      }
+      entry.unsubscribe = null;
+    }
+  }
 
   subscribe(
     key: string,
@@ -26,81 +46,91 @@ export class FirestoreSubscriptionHub<T> {
     onError: (message: string) => void,
     fallbackErrorMessage: string
   ): () => void {
-    let entry = this.entries.get(key);
     const subscriber = { onData, onError };
+    let entry = this.entries.get(key);
 
     if (!entry) {
-      entry = {
+      const createdEntry: ListenerEntry<T> = {
         unsubscribe: null,
         subscribers: new Set([subscriber]),
         latestItems: null,
-        lastError: null,
       };
-      this.entries.set(key, entry);
+      entry = createdEntry;
+      this.entries.set(key, createdEntry);
 
-      let cancelled = false;
+      const teardownFailedEntry = (err: unknown) => {
+        if (this.entries.get(key) !== createdEntry) {
+          return;
+        }
+        const activeSubs = Array.from(createdEntry.subscribers);
+        createdEntry.subscribers.clear();
+        createdEntry.unsubscribe?.();
+        createdEntry.unsubscribe = null;
+        this.entries.delete(key);
+
+        const msg = mapFirestoreError(err, fallbackErrorMessage);
+        for (const sub of activeSubs) {
+          sub.onError(msg);
+        }
+      };
+
       void queryFactory()
         .then((q) => {
-          const current = this.entries.get(key);
-          if (cancelled || !current || current.subscribers.size === 0) {
+          if (this.entries.get(key) !== createdEntry || createdEntry.subscribers.size === 0) {
             return;
           }
-          current.unsubscribe = onSnapshot(
+          createdEntry.unsubscribe = onSnapshot(
             q,
             (snapshot) => {
+              if (this.entries.get(key) !== createdEntry) {
+                return;
+              }
               const items = snapshot.docs.map(mapper);
-              current.latestItems = items;
-              current.lastError = null;
-              for (const sub of current.subscribers) {
+              createdEntry.latestItems = items;
+              for (const sub of createdEntry.subscribers) {
                 sub.onData(items);
               }
             },
             (err) => {
-              const msg = mapFirestoreError(err, fallbackErrorMessage);
-              current.lastError = msg;
-              for (const sub of current.subscribers) {
-                sub.onError(msg);
-              }
+              teardownFailedEntry(err);
             }
           );
         })
         .catch((err) => {
-          const msg = mapFirestoreError(err, fallbackErrorMessage);
-          const current = this.entries.get(key);
-          if (!current) return;
-          current.lastError = msg;
-          for (const sub of current.subscribers) {
-            sub.onError(msg);
-          }
+          teardownFailedEntry(err);
         });
-
-      return () => {
-        cancelled = true;
-        const current = this.entries.get(key);
-        if (!current) return;
-        current.subscribers.delete(subscriber);
-        if (current.subscribers.size === 0) {
-          current.unsubscribe?.();
-          this.entries.delete(key);
-        }
-      };
+    } else {
+      entry.subscribers.add(subscriber);
+      if (entry.latestItems !== null) {
+        onData(entry.latestItems);
+      }
     }
 
-    entry.subscribers.add(subscriber);
-    if (entry.latestItems !== null) {
-      onData(entry.latestItems);
-    } else if (entry.lastError) {
-      onError(entry.lastError);
-    }
-
+    const boundEntry = entry;
     return () => {
-      const current = this.entries.get(key);
-      if (!current) return;
-      current.subscribers.delete(subscriber);
-      if (current.subscribers.size === 0) {
-        current.unsubscribe?.();
+      if (this.entries.get(key) !== boundEntry) {
+        return;
+      }
+      boundEntry.subscribers.delete(subscriber);
+      if (boundEntry.subscribers.size === 0) {
         this.entries.delete(key);
+        try {
+          boundEntry.unsubscribe?.();
+        } catch {
+          // Ignore teardown errors during unmount/logout.
+        }
+        boundEntry.unsubscribe = null;
       }
     };
+  }
+}
+
+export function clearAllRealtimeSubscriptions(): void {
+  for (const hub of registeredHubs) {
+    try {
+      hub.clearAll();
+    } catch {
+      // Keep session cleanup resilient even if a hub throws.
+    }
   }
 }

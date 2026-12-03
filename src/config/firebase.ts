@@ -37,6 +37,10 @@ export const FIREBASE_COLLECTIONS = {
   registrations: 'registrations',
   notifications: 'notifications',
   reports: 'reports',
+  contentReports: 'contentReports',
+  userBlocks: 'userBlocks',
+  userLocations: 'userLocations',
+  geoChapterSummaries: 'geoChapterSummaries',
   auditLogs: 'auditLogs',
 } as const;
 

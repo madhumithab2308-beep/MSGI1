@@ -67,10 +67,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'branches', label: 'MSGI Branches', icon: Building2, count: branchesCount },
     { id: 'directory', label: 'Alumni Directory', icon: Users },
     { id: 'map', label: 'Global Alumni Map', icon: Globe2 },
-    { id: 'mentorship', label: 'Mentorship', icon: GraduationCap, badge: 'Active' },
+    { id: 'mentorship', label: 'Mentorship', icon: GraduationCap },
     { id: 'careers', label: 'Careers', icon: Briefcase, count: jobsCount },
     { id: 'internships', label: 'Internships', icon: Laptop, count: internshipsCount },
-    { id: 'events', label: 'Events & Reunions', icon: CalendarDays, badge: 'Dec 19' },
+    { id: 'events', label: 'Events & Reunions', icon: CalendarDays },
     {
       id: 'messages',
       label: 'Messages',

@@ -687,6 +687,10 @@ describe('Phase 2 Firestore Security Rules (Directory Queries, Connections, Ment
         lockId: 'student-1__alumni-open',
         status: 'pending',
       });
+      await db.collection('connectionActiveLocks').doc('lock-conn-1').set({
+        lockId: 'lock-conn-1',
+        status: 'pending',
+      });
     });
 
     const stu1Db = testEnv
@@ -751,6 +755,87 @@ describe('Phase 2 Firestore Security Rules (Directory Queries, Connections, Ment
       })
     );
     await assertFails(stu1Db.collection('mentorshipActiveLocks').doc('student-1__alumni-open').get());
+    await assertFails(stu1Db.collection('connectionActiveLocks').doc('lock-conn-1').get());
+    await assertFails(
+      stu1Db.collection('connectionActiveLocks').doc('lock-conn-2').set({ status: 'pending' })
+    );
+  });
+
+  it('validates searchKeywords cap and blocks updates to inactive profiles', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.collection('alumniProfiles').doc('alumni-inactive').set({
+        uid: 'alumni-inactive',
+        displayName: 'Inactive Alum',
+        branchCode: 'MSEC',
+        departmentId: 'CSE',
+        batchId: 'MSEC-2016-2020',
+        admissionYear: 2016,
+        graduationYear: 2020,
+        profileActive: false,
+      });
+      await db.collection('users').doc('alumni-inactive').set({
+        uid: 'alumni-inactive',
+        role: 'alumni',
+        verificationStatus: 'verified',
+        isActive: true,
+      });
+    });
+
+    const inactiveOwnerDb = testEnv
+      .authenticatedContext('alumni-inactive', {
+        email_verified: true,
+        role: 'alumni',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+
+    await assertFails(
+      inactiveOwnerDb.collection('alumniProfiles').doc('alumni-inactive').update({
+        bio: 'Trying to edit deactivated profile',
+      })
+    );
+
+    const openAlumDb = testEnv
+      .authenticatedContext('alumni-open', {
+        email_verified: true,
+        role: 'alumni',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+
+    await assertFails(
+      openAlumDb.collection('alumniProfiles').doc('alumni-open').update({
+        searchKeywords: Array.from({ length: 101 }, (_, i) => `k${i}`),
+      })
+    );
+    await assertFails(
+      openAlumDb.collection('alumniProfiles').doc('alumni-open').update({
+        searchKeywords: ['valid', 123] as unknown as string[],
+      })
+    );
+    await assertFails(
+      openAlumDb.collection('alumniProfiles').doc('alumni-open').update({
+        searchKeywords: ['bad@msgi.edu.in'],
+      })
+    );
+    await assertFails(
+      openAlumDb.collection('alumniProfiles').doc('alumni-open').update({
+        searchKeywords: ['311522104011'],
+      })
+    );
+    await assertFails(
+      openAlumDb.collection('alumniProfiles').doc('alumni-open').update({
+        searchKeywords: ['open', 'alum', 'msec'],
+      })
+    );
+    await assertSucceeds(
+      openAlumDb.collection('alumniProfiles').doc('alumni-open').update({
+        bio: 'Updated bio without touching server-managed searchKeywords',
+      })
+    );
   });
 
   it('scopes notifications strictly to the recipient and restricts client updates to the unread boolean', async () => {
@@ -806,6 +891,187 @@ describe('Phase 2 Firestore Security Rules (Directory Queries, Connections, Ment
     await assertFails(stu2Db.collection('notifications').doc('notif-stu1').get());
     await assertFails(
       stu2Db.collection('notifications').doc('notif-stu1').update({ unread: false })
+    );
+  });
+
+  it('locks contentReports, contentReportLocks, and userBlocks strictly to server-only writes and scoped reads', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.collection('contentReports').doc('rep-1').set({
+        reportId: 'rep-1',
+        reporterUid: 'student-1',
+        targetType: 'profile',
+        targetId: 'alumni-open',
+        status: 'open',
+      });
+      await db.collection('contentReportLocks').doc('lock-1').set({
+        lockId: 'lock-1',
+        status: 'open',
+      });
+      await db.collection('userBlocks').doc('student-1_student-2').set({
+        blockerUid: 'student-1',
+        blockedUid: 'student-2',
+        active: true,
+      });
+    });
+
+    const stu1Db = testEnv
+      .authenticatedContext('student-1', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+    const stu2Db = testEnv
+      .authenticatedContext('student-2', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+    const adminDb = testEnv
+      .authenticatedContext('admin-1', {
+        email_verified: true,
+        role: 'admin',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+
+    await assertSucceeds(stu1Db.collection('contentReports').doc('rep-1').get());
+    await assertSucceeds(adminDb.collection('contentReports').doc('rep-1').get());
+    await assertFails(stu2Db.collection('contentReports').doc('rep-1').get());
+
+    await assertFails(
+      stu1Db.collection('contentReports').doc('forged-rep').set({
+        reporterUid: 'student-1',
+        targetType: 'profile',
+        targetId: 'alumni-open',
+      })
+    );
+    await assertFails(stu1Db.collection('contentReports').doc('rep-1').update({ status: 'dismissed' }));
+    await assertFails(adminDb.collection('contentReports').doc('rep-1').delete());
+
+    await assertFails(stu1Db.collection('contentReportLocks').doc('lock-1').get());
+    await assertFails(adminDb.collection('contentReportLocks').doc('lock-1').get());
+
+    await assertSucceeds(stu1Db.collection('userBlocks').doc('student-1_student-2').get());
+    await assertFails(stu2Db.collection('userBlocks').doc('student-1_student-2').get());
+    await assertFails(
+      stu1Db.collection('userBlocks').doc('student-1_student-3').set({
+        blockerUid: 'student-1',
+        blockedUid: 'student-3',
+      })
+    );
+  });
+
+  it('locks userLocations strictly server-only and enforces anonymity threshold (>=5) on geoChapterSummaries reads', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.collection('userLocations').doc('alumni-open').set({
+        uid: 'alumni-open',
+        cityId: 'in-tn-chennai',
+        sharingEnabled: true,
+        eligible: true,
+      });
+      await db.collection('geoChapterSummaries').doc('in-tn-chennai').set({
+        summaryId: 'in-tn-chennai',
+        cityId: 'in-tn-chennai',
+        eligibleAlumniCount: 6,
+        visible: true,
+      });
+      await db.collection('geoChapterSummaries').doc('in-ka-bengaluru').set({
+        summaryId: 'in-ka-bengaluru',
+        cityId: 'in-ka-bengaluru',
+        eligibleAlumniCount: 3,
+        visible: false,
+      });
+      await db
+        .collection('geoChapterSummaries')
+        .doc('in-tn-chennai')
+        .collection('shards')
+        .doc('shard_0')
+        .set({ count: 6 });
+    });
+
+    const stuDb = testEnv
+      .authenticatedContext('student-1', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+    const alumDb = testEnv
+      .authenticatedContext('alumni-open', {
+        email_verified: true,
+        role: 'alumni',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+    const adminDb = testEnv
+      .authenticatedContext('admin-1', {
+        email_verified: true,
+        role: 'admin',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .firestore();
+    const pendingDb = testEnv
+      .authenticatedContext('pending-1', {
+        email_verified: true,
+        role: 'alumni',
+        verificationStatus: 'pending',
+        isActive: true,
+      })
+      .firestore();
+    const deactivatedDb = testEnv
+      .authenticatedContext('deactivated-1', {
+        email_verified: true,
+        role: 'student',
+        verificationStatus: 'verified',
+        isActive: false,
+      })
+      .firestore();
+
+    // Verified student, alumni, and admin can read >=5 threshold summary
+    await assertSucceeds(stuDb.collection('geoChapterSummaries').doc('in-tn-chennai').get());
+    await assertSucceeds(alumDb.collection('geoChapterSummaries').doc('in-tn-chennai').get());
+    await assertSucceeds(adminDb.collection('geoChapterSummaries').doc('in-tn-chennai').get());
+
+    // Below anonymity threshold (< 5) denied even for verified members
+    await assertFails(stuDb.collection('geoChapterSummaries').doc('in-ka-bengaluru').get());
+    await assertFails(alumDb.collection('geoChapterSummaries').doc('in-ka-bengaluru').get());
+
+    // Pending, deactivated, and unauthenticated users denied
+    await assertFails(pendingDb.collection('geoChapterSummaries').doc('in-tn-chennai').get());
+    await assertFails(deactivatedDb.collection('geoChapterSummaries').doc('in-tn-chennai').get());
+
+    // Shard documents & all summary client writes strictly denied
+    await assertFails(
+      alumDb
+        .collection('geoChapterSummaries')
+        .doc('in-tn-chennai')
+        .collection('shards')
+        .doc('shard_0')
+        .get()
+    );
+    await assertFails(
+      alumDb.collection('geoChapterSummaries').doc('in-tn-chennai').update({ eligibleAlumniCount: 99 })
+    );
+
+    // Client cannot read, enumerate, create, or modify userLocations (not even own record)
+    await assertFails(alumDb.collection('userLocations').doc('alumni-open').get());
+    await assertFails(stuDb.collection('userLocations').get());
+    await assertFails(
+      alumDb.collection('userLocations').doc('alumni-open').set({
+        uid: 'alumni-open',
+        sharingEnabled: true,
+        approxLat: 12.3456,
+      })
     );
   });
 });
@@ -910,5 +1176,73 @@ describe('Firebase Storage Security Rules', () => {
         .ref('verification-documents/student-1/id-proof-1.pdf')
         .putString('%PDF', 'raw', { contentType: 'application/pdf' })
     );
+
+    // Phase 3.0 post-media and event-banners Storage rules enforcement
+    await assertSucceeds(
+      ownerStorage
+        .ref('post-media/student-1/post-1.png')
+        .putString('pngdata', 'raw', { contentType: 'image/png' })
+    );
+    await assertSucceeds(
+      ownerStorage
+        .ref('event-banners/student-1/banner-1.webp')
+        .putString('webpdata', 'raw', { contentType: 'image/webp' })
+    );
+    await assertSucceeds(otherUserStorage.ref('post-media/student-1/post-1.png').getDownloadURL());
+    await assertSucceeds(
+      otherUserStorage.ref('event-banners/student-1/banner-1.webp').getDownloadURL()
+    );
+
+    // Cross-user writes & deletes denied
+    await assertFails(
+      otherUserStorage
+        .ref('post-media/student-1/spoof.png')
+        .putString('pngdata', 'raw', { contentType: 'image/png' })
+    );
+    await assertFails(otherUserStorage.ref('post-media/student-1/post-1.png').delete());
+    await assertFails(
+      otherUserStorage
+        .ref('event-banners/student-1/spoof.jpg')
+        .putString('jpgdata', 'raw', { contentType: 'image/jpeg' })
+    );
+
+    // Pending, deactivated, unverified, SVG/HTML, and >5MB uploads denied
+    await assertFails(
+      pendingStorage
+        .ref('post-media/pending-1/pic.png')
+        .putString('pngdata', 'raw', { contentType: 'image/png' })
+    );
+    await assertFails(
+      deactivatedStorage
+        .ref('event-banners/deactivated-1/banner.png')
+        .putString('pngdata', 'raw', { contentType: 'image/png' })
+    );
+    await assertFails(
+      ownerStorage
+        .ref('post-media/student-1/xss.svg')
+        .putString('<svg/>', 'raw', { contentType: 'image/svg+xml' })
+    );
+    await assertFails(
+      ownerStorage
+        .ref('event-banners/student-1/payload.html')
+        .putString('<html/>', 'raw', { contentType: 'text/html' })
+    );
+    await assertFails(
+      ownerStorage
+        .ref('post-media/student-1/oversized.png')
+        .put(new Uint8Array(5 * 1024 * 1024 + 1), { contentType: 'image/png' })
+    );
+
+    // Owner and admin deletes succeed
+    await assertSucceeds(ownerStorage.ref('post-media/student-1/post-1.png').delete());
+    const adminStorage = testEnv
+      .authenticatedContext('admin-1', {
+        email_verified: true,
+        role: 'admin',
+        verificationStatus: 'verified',
+        isActive: true,
+      })
+      .storage();
+    await assertSucceeds(adminStorage.ref('event-banners/student-1/banner-1.webp').delete());
   });
 });

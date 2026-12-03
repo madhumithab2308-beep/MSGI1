@@ -106,6 +106,7 @@ service cloud.firestore {
       allow update: if isOwner(uid)
         && isVerifiedMember()
         && claimRole() in ['student', 'admin']
+        && resource.data.profileActive == true
         && request.resource.data.uid == uid
         && request.resource.data.branchCode == resource.data.branchCode
         && request.resource.data.departmentId == resource.data.departmentId
@@ -139,6 +140,7 @@ service cloud.firestore {
           'githubUrl',
           'updatedAt'
         ])
+        && request.resource.data.get('searchKeywords', []) == resource.data.get('searchKeywords', [])
         && request.resource.data.displayName is string
         && request.resource.data.displayName.size() >= 2
         && request.resource.data.displayName.size() <= 100
@@ -177,6 +179,7 @@ service cloud.firestore {
       allow update: if isOwner(uid)
         && isVerifiedMember()
         && claimRole() in ['alumni', 'admin']
+        && resource.data.profileActive == true
         && request.resource.data.uid == uid
         && request.resource.data.get('branchCode', '') == resource.data.get('branchCode', '')
         && request.resource.data.get('departmentId', '') == resource.data.get('departmentId', '')
@@ -211,6 +214,7 @@ service cloud.firestore {
           'avatarUrl',
           'updatedAt'
         ])
+        && request.resource.data.get('searchKeywords', []) == resource.data.get('searchKeywords', [])
         && request.resource.data.displayName is string
         && request.resource.data.displayName.size() >= 2
         && request.resource.data.displayName.size() <= 100
@@ -339,6 +343,11 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Server-managed uniqueness locks for active connection pairs.
+    match /connectionActiveLocks/{lockId} {
+      allow read, write: if false;
+    }
+
     // Verified mentorship requests & history:
     // Readable only by mentor/mentee participants (or admins); writes exclusively via Cloud Functions.
     match /mentorshipRequests/{requestId} {
@@ -362,6 +371,43 @@ service cloud.firestore {
         && resource.data.recipientUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unread'])
         && request.resource.data.unread is bool;
+    }
+
+    // Content moderation reports: server-authored only via reportContent / resolveContentReport.
+    // Reporters may read only their own reports; admins may read the moderation queue.
+    match /contentReports/{reportId} {
+      allow read: if isAdmin()
+        || (isVerifiedMember() && resource != null && resource.data.reporterUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Server-managed duplicate open-report locks.
+    match /contentReportLocks/{lockId} {
+      allow read, write: if false;
+    }
+
+    // Bidirectional member block records (Phase 3.0 safety foundation, server-managed).
+    match /userBlocks/{blockId} {
+      allow read: if isAdmin()
+        || (isVerifiedMember() && resource != null && resource.data.blockerUid == request.auth.uid);
+      allow write: if false;
+    }
+
+    // Private member location publishing records (strictly server-controlled; never client-readable or writable).
+    match /userLocations/{uid} {
+      allow read, write: if false;
+    }
+
+    // Anonymized city/region summaries: readable only by verified active members once threshold (>= 5) is met.
+    match /geoChapterSummaries/{summaryId} {
+      allow read: if isVerifiedMember()
+        && resource != null
+        && resource.data.eligibleAlumniCount >= 5;
+      allow write: if false;
+
+      match /shards/{shardId} {
+        allow read, write: if false;
+      }
     }
 
     // Default-deny for all other paths until subsequent phases implement them.

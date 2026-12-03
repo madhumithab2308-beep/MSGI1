@@ -22,6 +22,9 @@ const mocks = vi.hoisted(() => {
     listVerificationRequests: vi.fn(),
     listUsersForAdmin: vi.fn(),
     updateLastLogin: vi.fn(),
+    clearSummaryCache: vi.fn(),
+    clearCursorCache: vi.fn(),
+    clearAllRealtimeSubscriptions: vi.fn(),
   };
 });
 
@@ -69,16 +72,30 @@ vi.mock('../../src/repositories/userRepository', async (importOriginal) => {
     ...actual,
     userRepository: {
       getUserDocument: mocks.getUserDocument,
-      getStudentProfile: mocks.getStudentProfile,
-      getAlumniProfile: mocks.getAlumniProfile,
       getVerificationRequest: mocks.getVerificationRequest,
       listVerificationRequests: mocks.listVerificationRequests,
       listUsersForAdmin: mocks.listUsersForAdmin,
       updateLastLogin: mocks.updateLastLogin,
       getIdentity: vi.fn(),
-      updateProfileBio: vi.fn(),
-      updateMentorshipAvailability: vi.fn(),
-      updateContactPermission: vi.fn(),
+    },
+  };
+});
+
+vi.mock('../../src/services/firestore/profileRepository', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/services/firestore/profileRepository')>();
+  return {
+    ...actual,
+    profileRepository: {
+      getStudentProfile: mocks.getStudentProfile,
+      getAlumniProfile: mocks.getAlumniProfile,
+      getAlumniPrivateContact: vi.fn().mockResolvedValue(null),
+      updateStudentProfile: vi.fn().mockResolvedValue(undefined),
+      updateAlumniProfile: vi.fn().mockResolvedValue(undefined),
+      saveAlumniPrivateContact: vi.fn().mockResolvedValue(undefined),
+      updateBasicUserProfile: vi.fn().mockResolvedValue(undefined),
+      updateProfileBio: vi.fn().mockResolvedValue(undefined),
+      updateMentorshipAvailability: vi.fn().mockResolvedValue(undefined),
+      updateContactPermission: vi.fn().mockResolvedValue(undefined),
     },
   };
 });
@@ -90,7 +107,18 @@ vi.mock('../../src/services/firestore/directoryRepository', () => ({
       hasMore: false,
       nextCursor: {},
     }),
+    clearCursorCache: mocks.clearCursorCache,
   },
+}));
+
+vi.mock('../../src/services/firestore/dashboardRepository', () => ({
+  dashboardRepository: {
+    clearSummaryCache: mocks.clearSummaryCache,
+  },
+}));
+
+vi.mock('../../src/services/firestore/realtimeHub', () => ({
+  clearAllRealtimeSubscriptions: mocks.clearAllRealtimeSubscriptions,
 }));
 
 vi.mock('../../src/services/firestore', () => ({
@@ -359,6 +387,7 @@ describe('Phase 1 Auth, Verification Gate & Role-Based Portal Integration', () =
       avatarUrl: '',
     });
     mocks.getVerificationRequest.mockResolvedValue(null);
+    mocks.getAlumniProfile.mockResolvedValue(null);
 
     await act(async () => {
       mocks.authStateCallback?.(verifiedStudent);
@@ -391,6 +420,7 @@ describe('Phase 1 Auth, Verification Gate & Role-Based Portal Integration', () =
       isActive: true,
     });
     mocks.getVerificationRequest.mockResolvedValue(null);
+    mocks.getAlumniProfile.mockResolvedValue(null);
 
     await act(async () => {
       mocks.authStateCallback?.(missingClaimsUser);
@@ -424,6 +454,7 @@ describe('Phase 1 Auth, Verification Gate & Role-Based Portal Integration', () =
       isActive: true,
     });
     mocks.getVerificationRequest.mockResolvedValue(null);
+    mocks.getAlumniProfile.mockResolvedValue(null);
     mocks.listVerificationRequests.mockResolvedValue([
       {
         uid: 'pending-u1',
@@ -495,6 +526,7 @@ describe('Phase 1 Auth, Verification Gate & Role-Based Portal Integration', () =
       isActive: false,
     });
     mocks.getVerificationRequest.mockResolvedValue(null);
+    mocks.getAlumniProfile.mockResolvedValue(null);
 
     await act(async () => {
       mocks.authStateCallback?.(deactivatedUser);
@@ -502,5 +534,130 @@ describe('Phase 1 Auth, Verification Gate & Role-Based Portal Integration', () =
 
     expect(await screen.findByText(/Your account has been deactivated by an administrator/i)).toBeInTheDocument();
     expect(mocks.logoutFirebaseUser).toHaveBeenCalled();
+  });
+
+  it('clears caches and realtime subscriptions on logout, UID switch, and cleanup failure resilience', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // User A signs in
+    const userA = createMockFirebaseUser({
+      uid: 'uid-a',
+      email: 'a@msgi.edu.in',
+      displayName: 'User Alpha',
+      emailVerified: true,
+      claims: { role: 'student', verificationStatus: 'verified', branchCode: 'MSEC', departmentId: 'CSE', isActive: true },
+    });
+    mocks.getUserDocument.mockResolvedValue({
+      uid: 'uid-a',
+      email: 'a@msgi.edu.in',
+      displayName: 'User Alpha',
+      avatarUrl: '',
+      role: 'student',
+      verificationStatus: 'verified',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: 'MSEC-2022-2026',
+      isActive: true,
+    });
+    mocks.getStudentProfile.mockResolvedValue({
+      uid: 'uid-a',
+      displayName: 'User Alpha',
+      headline: 'CSE Student',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: 'MSEC-2022-2026',
+      admissionYear: 2022,
+      expectedGraduationYear: 2026,
+      currentAcademicYear: 4,
+      bio: 'Alpha bio',
+      skills: ['TypeScript'],
+      careerInterests: ['Cloud'],
+      seekingMentorship: true,
+      seekingInternship: true,
+      avatarUrl: '',
+    });
+    mocks.getVerificationRequest.mockResolvedValue(null);
+
+    await act(async () => {
+      mocks.authStateCallback?.(userA);
+    });
+    expect(await screen.findByText(/Student Mentorship & Career Status/i, {}, { timeout: 5000 })).toBeInTheDocument();
+
+    // Direct UID swap to User B without signing out first -> clears A caches/listeners before B hydrates
+    mocks.clearSummaryCache.mockClear();
+    mocks.clearCursorCache.mockClear();
+    mocks.clearAllRealtimeSubscriptions.mockClear();
+
+    const userB = createMockFirebaseUser({
+      uid: 'uid-b',
+      email: 'b@msgi.edu.in',
+      displayName: 'User Beta',
+      emailVerified: true,
+      claims: { role: 'alumni', verificationStatus: 'verified', branchCode: 'MSEC', departmentId: 'CSE', isActive: true },
+    });
+    mocks.getUserDocument.mockResolvedValue({
+      uid: 'uid-b',
+      email: 'b@msgi.edu.in',
+      displayName: 'User Beta',
+      avatarUrl: '',
+      role: 'alumni',
+      verificationStatus: 'verified',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: 'MSEC-2016-2020',
+      isActive: true,
+    });
+    mocks.getAlumniProfile.mockResolvedValue({
+      uid: 'uid-b',
+      displayName: 'User Beta',
+      headline: 'Engineer @ Acme',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      batchId: 'MSEC-2016-2020',
+      admissionYear: 2016,
+      graduationYear: 2020,
+      currentRole: 'Engineer',
+      company: 'Acme',
+      location: 'Chennai',
+      country: 'India',
+      experienceSummary: '6 yrs',
+      bio: 'Beta bio',
+      skills: ['Go'],
+      isMentor: false,
+      mentorTopics: [],
+      contactPermitted: false,
+      profileActive: true,
+    });
+
+    await act(async () => {
+      mocks.authStateCallback?.(userB);
+    });
+    expect(await screen.findByText(/Alumni Mentoring & Networking Activity/i, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(mocks.clearSummaryCache).toHaveBeenCalled();
+    expect(mocks.clearCursorCache).toHaveBeenCalled();
+    expect(mocks.clearAllRealtimeSubscriptions).toHaveBeenCalled();
+
+    // Logout remains safe even if a cleanup function throws and clears session repeatedly
+    mocks.clearSummaryCache.mockImplementationOnce(() => {
+      throw new Error('Cache clear glitch');
+    });
+    mocks.logoutFirebaseUser.mockResolvedValue(undefined);
+
+    const signOutButtons = screen.getAllByRole('button', { name: /Sign Out of MSGI One/i });
+    await user.click(signOutButtons[0]);
+    const confirmLogout = await screen.findByRole('button', { name: /^Sign Out$/i });
+    await user.click(confirmLogout);
+
+    await waitFor(() => {
+      expect(mocks.logoutFirebaseUser).toHaveBeenCalled();
+    });
+
+    // Triggering auth null state repeatedly stays safe and idempotent
+    await act(async () => {
+      mocks.authStateCallback?.(null);
+      mocks.authStateCallback?.(null);
+    });
+    expect(await screen.findByText('Sign In to MSGI One')).toBeInTheDocument();
   });
 });

@@ -1,10 +1,12 @@
 import React from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { NavTab, NotificationItem } from '../../types';
-import { EmptyState } from '../common/StateViews';
+import { EmptyState, ErrorState } from '../common/StateViews';
 
 interface NotificationsViewProps {
   notifications: NotificationItem[];
+  error?: string | null;
+  onRetry?: () => void;
   onMarkAsRead: (id: string) => void;
   onMarkAllAsRead: () => void;
   onNavigate: (tab: NavTab) => void;
@@ -12,6 +14,8 @@ interface NotificationsViewProps {
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   notifications,
+  error,
+  onRetry,
   onMarkAsRead,
   onMarkAllAsRead,
   onNavigate,
@@ -47,7 +51,13 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         )}
       </div>
 
-      {notifications.length > 0 ? (
+      {error && notifications.length === 0 ? (
+        <ErrorState
+          title="Unable to Sync Notifications"
+          message={error}
+          onRetry={onRetry}
+        />
+      ) : notifications.length > 0 ? (
         <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm divide-y divide-slate-100 overflow-hidden">
           {notifications.map((item) => (
             <div

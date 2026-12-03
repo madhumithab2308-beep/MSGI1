@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { Briefcase, CalendarDays, Globe2, MessageSquare } from 'lucide-react';
+import { Briefcase, CalendarDays, MessageSquare } from 'lucide-react';
 import { Sidebar } from '../layout/Sidebar';
 import { Topbar } from '../layout/Topbar';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -49,6 +49,11 @@ const AdminVerificationView = lazy(() =>
     default: mod.AdminVerificationView,
   }))
 );
+const GlobalAlumniMap = lazy(() =>
+  import('../dashboard/GlobalAlumniMap').then((mod) => ({
+    default: mod.GlobalAlumniMap,
+  }))
+);
 
 export interface AuthenticatedPortalProps {
   identity: PortalIdentity;
@@ -82,60 +87,98 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
   const [connectionRequests, setConnectionRequests] = useState<ConnectionRequestDocument[]>([]);
   const [mentorshipRequests, setMentorshipRequests] = useState<MentorshipRequestDocument[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notificationError, setNotificationError] = useState<string | null>(null);
+  const [notificationRetrySeq, setNotificationRetrySeq] = useState(0);
 
-  const loadSummary = useCallback(async () => {
-    setIsLoadingSummary(true);
-    setSummaryError(null);
-    try {
-      const summary = await dashboardRepository.loadNetworkSummary(identity);
-      setDashboardSummary(summary);
-    } catch (err) {
-      setSummaryError(
-        err instanceof Error ? err.message : 'Unable to load verified network summary.'
-      );
-    } finally {
-      setIsLoadingSummary(false);
-    }
-  }, [identity]);
+  const { uid: identityUid, userRole: identityRole, branchCode: identityBranchCode } = identity;
+
+  const loadSummary = useCallback(
+    async (forceRefresh = false) => {
+      setIsLoadingSummary(true);
+      setSummaryError(null);
+      try {
+        const summary = await dashboardRepository.loadNetworkSummary(
+          {
+            uid: identityUid,
+            userRole: identityRole,
+            branchCode: identityBranchCode,
+          },
+          { forceRefresh }
+        );
+        setDashboardSummary(summary);
+      } catch (err) {
+        setSummaryError(
+          err instanceof Error ? err.message : 'Unable to load verified network summary.'
+        );
+      } finally {
+        setIsLoadingSummary(false);
+      }
+    },
+    [identityUid, identityRole, identityBranchCode]
+  );
 
   useEffect(() => {
-    void Promise.resolve().then(() => loadSummary());
+    void Promise.resolve().then(() => loadSummary(false));
   }, [loadSummary]);
 
   // Real-time listeners for connections, mentorship requests, and notifications (unsubscribed on unmount)
   useEffect(() => {
+    let active = true;
+
     const unsubConnections = connectionRepository.subscribeConnectionRequests(
       identity.uid,
-      setConnectionRequests,
-      (errMsg) => onAddToast('Connections Sync Notice', errMsg, 'warning')
+      (items) => {
+        if (active) setConnectionRequests(items);
+      },
+      (errMsg) => {
+        if (active) onAddToast('Connections Sync Notice', errMsg, 'warning');
+      }
     );
 
     const unsubMentorship = mentorshipRepository.subscribeMentorshipRequests(
       identity.uid,
-      setMentorshipRequests,
-      (errMsg) => onAddToast('Mentorship Sync Notice', errMsg, 'warning')
+      (items) => {
+        if (active) setMentorshipRequests(items);
+      },
+      (errMsg) => {
+        if (active) onAddToast('Mentorship Sync Notice', errMsg, 'warning');
+      }
     );
 
     const unsubNotifications = dashboardRepository.subscribeNotifications(
       identity.uid,
-      setNotifications,
-      () => undefined
+      (items) => {
+        if (!active) return;
+        setNotificationError(null);
+        setNotifications(items);
+      },
+      (errMsg) => {
+        if (!active) return;
+        setNotificationError(errMsg);
+        onAddToast('Notifications Sync Notice', errMsg, 'warning');
+      }
     );
 
     return () => {
+      active = false;
       unsubConnections();
       unsubMentorship();
       unsubNotifications();
     };
-  }, [identity.uid, onAddToast]);
+  }, [identity.uid, onAddToast, notificationRetrySeq]);
 
   const { connectionsByPartnerUid, existingPartnerUids } = useMemo(() => {
     const map: Record<string, ConnectionRequestDocument> = {};
     const partnerSet = new Set<string>();
     for (const req of connectionRequests) {
       const partnerUid = req.senderUid === identity.uid ? req.receiverUid : req.senderUid;
-      map[partnerUid] = req;
-      if (req.status === 'pending' || req.status === 'accepted') {
+      const existing = map[partnerUid];
+      const isIncomingPendingOrAccepted = req.status === 'accepted' || req.status === 'pending';
+      const isExistingActive = existing?.status === 'accepted' || existing?.status === 'pending';
+      if (!existing || (isIncomingPendingOrAccepted && !isExistingActive)) {
+        map[partnerUid] = req;
+      }
+      if (isIncomingPendingOrAccepted) {
         partnerSet.add(partnerUid);
       }
     }
@@ -272,9 +315,15 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
 
   const handleMarkNotificationRead = useCallback(
     (notifId: string) => {
-      void dashboardRepository.markNotificationRead(notifId).catch(() => undefined);
+      void dashboardRepository.markNotificationRead(notifId).catch((err) => {
+        onAddToast(
+          'Notification Update Failed',
+          err instanceof Error ? err.message : 'Unable to mark notification as read.',
+          'warning'
+        );
+      });
     },
-    []
+    [onAddToast]
   );
 
   const handleClearNotifications = useCallback(() => {
@@ -339,7 +388,7 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
             summary={dashboardSummary}
             isLoadingSummary={isLoadingSummary}
             summaryError={summaryError}
-            onRetrySummary={() => void loadSummary()}
+            onRetrySummary={() => void loadSummary(true)}
             connectionRequests={connectionRequests}
             mentorshipRequests={mentorshipRequests}
             connectionsByPartnerUid={connectionsByPartnerUid}
@@ -387,7 +436,10 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
         return (
           <MentorshipView
             currentUid={identity.uid}
-            canRegisterAsMentor={identity.userRole === 'alumni' || identity.userRole === 'admin'}
+            canRegisterAsMentor={
+              identity.userRole === 'alumni' ||
+              (identity.userRole === 'admin' && Boolean(identity.hasAlumniProfile))
+            }
             isCurrentUserMentor={identity.isMentor}
             mentorshipRequests={mentorshipRequests}
             onToggleMentorAvailability={handleToggleMentorRole}
@@ -398,12 +450,10 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
         );
       case 'map':
         return (
-          <EmptyState
-            icon={<Globe2 className="w-6 h-6" />}
-            title="Global Chapter Map Coming in Phase 3"
-            description="Geographic clustering across verified profiles will launch in Phase 3 once location indexing is enabled. Use the Verified Member Directory to filter members by location right now."
-            actionLabel="Open Verified Directory"
-            onAction={() => navigate('directory')}
+          <GlobalAlumniMap
+            identity={identity}
+            onOpenDirectory={() => navigate('directory')}
+            onNotice={onAddToast}
           />
         );
       case 'careers':
@@ -441,6 +491,11 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
         return (
           <NotificationsView
             notifications={notifications}
+            error={notificationError}
+            onRetry={() => {
+              setNotificationError(null);
+              setNotificationRetrySeq((seq) => seq + 1);
+            }}
             onMarkAsRead={handleMarkNotificationRead}
             onMarkAllAsRead={handleClearNotifications}
             onNavigate={navigate}
@@ -452,7 +507,7 @@ export const AuthenticatedPortal: React.FC<AuthenticatedPortalProps> = ({
             identity={identity}
             onProfileSaved={async () => {
               await refreshIdentity();
-              await loadSummary();
+              await loadSummary(true);
             }}
             onToggleMentorship={handleToggleMentorRole}
             onNotice={onAddToast}

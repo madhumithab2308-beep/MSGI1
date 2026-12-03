@@ -44,6 +44,7 @@ export interface StudentProfileDocument {
   avatarUrl: string;
   linkedinUrl?: string;
   githubUrl?: string;
+  searchKeywords?: string[];
   profileActive?: boolean;
   archivedReason?: string;
   updatedAt?: unknown;
@@ -72,6 +73,7 @@ export interface AlumniProfileDocument {
   contactPermitted: boolean;
   avatarUrl: string;
   linkedinUrl?: string;
+  searchKeywords?: string[];
   profileActive?: boolean;
   archivedReason?: string;
   updatedAt?: unknown;
@@ -182,6 +184,7 @@ export interface PortalIdentity {
   country?: string;
   linkedinUrl?: string;
   githubUrl?: string;
+  hasAlumniProfile?: boolean;
   isDevelopmentSession: boolean;
 }
 

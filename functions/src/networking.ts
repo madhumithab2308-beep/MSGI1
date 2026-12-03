@@ -1,12 +1,14 @@
+import * as crypto from 'node:crypto';
 import * as admin from 'firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { CallableOptions, HttpsError, onCall } from 'firebase-functions/v2/https';
 import {
   assertVerifiedMemberCaller,
   buildAuditLogPayload,
-  UserRole,
 } from './helpers';
 import { enforceRateLimit } from './rateLimit';
+import { enqueueNotificationInTransaction } from './shared/notifications';
+import { buildPublicSnapshot } from './shared/snapshots';
 import {
   cancelConnectionRequestSchema,
   cancelMentorshipRequestSchema,
@@ -43,90 +45,16 @@ function parseOrThrow<T>(
   return parsed.data;
 }
 
-function sanitizeOptionalHttpsUrl(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' ? parsed.toString() : '';
-  } catch {
-    return '';
-  }
-}
-
-interface MemberPublicSnapshot {
-  uid: string;
-  displayName: string;
-  role: UserRole;
-  branchCode: string;
-  departmentId: string;
-  batchId: string;
-  avatarUrl: string;
-  headline: string;
-  company: string;
-  profileActive: boolean;
-  isMentor: boolean;
-}
-
-function buildPublicSnapshot(params: {
-  uid: string;
-  userData: admin.firestore.DocumentData;
-  studentData?: admin.firestore.DocumentData;
-  alumniData?: admin.firestore.DocumentData;
-}): MemberPublicSnapshot {
-  const role: UserRole =
-    params.userData.role === 'alumni' || params.userData.role === 'admin'
-      ? params.userData.role
-      : 'student';
-
-  const roleProfile = role === 'student' ? params.studentData : params.alumniData;
-  const displayName = String(
-    roleProfile?.displayName || params.userData.displayName || 'MSGI Member'
-  );
-  const avatarUrl = sanitizeOptionalHttpsUrl(
-    roleProfile?.avatarUrl || params.userData.avatarUrl
-  );
-  const branchCode = String(roleProfile?.branchCode || params.userData.branchCode || 'MSEC');
-  const departmentId = String(roleProfile?.departmentId || params.userData.departmentId || 'CSE');
-  const batchId = String(roleProfile?.batchId || params.userData.batchId || '');
-
-  const headline =
-    typeof roleProfile?.headline === 'string' && roleProfile.headline.trim()
-      ? roleProfile.headline.trim()
-      : role === 'admin'
-        ? `MSGI Administrator (${branchCode})`
-        : `${departmentId} ${role === 'alumni' ? 'Alumnus' : 'Student'}`;
-
-  const company =
-    role === 'alumni'
-      ? String(params.alumniData?.company || 'MSGI Alumni Network')
-      : branchCode;
-
-  const profileActive =
-    role === 'admin'
-      ? params.userData.isActive === true
-      : roleProfile?.profileActive === true;
-
-  const isMentor = role !== 'student' && params.alumniData?.isMentor === true;
-
-  return {
-    uid: params.uid,
-    displayName,
-    role,
-    branchCode,
-    departmentId,
-    batchId,
-    avatarUrl,
-    headline,
-    company,
-    profileActive,
-    isMentor,
-  };
-}
-
-function buildPairId(uidA: string, uidB: string): string {
-  return uidA < uidB ? `${uidA}__${uidB}` : `${uidB}__${uidA}`;
+function buildPairLock(uidA: string, uidB: string): {
+  participantUidsSorted: [string, string];
+  lockId: string;
+  legacyPairId: string;
+} {
+  const participantUidsSorted: [string, string] = uidA < uidB ? [uidA, uidB] : [uidB, uidA];
+  const pairKey = JSON.stringify(participantUidsSorted);
+  const lockId = crypto.createHash('sha256').update(pairKey).digest('hex').slice(0, 40);
+  const legacyPairId = `${participantUidsSorted[0]}__${participantUidsSorted[1]}`;
+  return { participantUidsSorted, lockId, legacyPairId };
 }
 
 export const sendConnectionRequest = onCall(CALLABLE_OPTIONS, async (request) => {
@@ -138,8 +66,14 @@ export const sendConnectionRequest = onCall(CALLABLE_OPTIONS, async (request) =>
     throw new HttpsError('invalid-argument', 'You cannot send a connection request to yourself.');
   }
 
-  const requestId = buildPairId(caller.uid, input.receiverUid);
-  const connRef = db.collection('connectionRequests').doc(requestId);
+  const { participantUidsSorted, lockId, legacyPairId } = buildPairLock(
+    caller.uid,
+    input.receiverUid
+  );
+  const lockRef = db.collection('connectionActiveLocks').doc(lockId);
+  const legacyConnRef = db.collection('connectionRequests').doc(legacyPairId);
+  const connRef = db.collection('connectionRequests').doc();
+  const requestId = connRef.id;
   const senderUserRef = db.collection('users').doc(caller.uid);
   const receiverUserRef = db.collection('users').doc(input.receiverUid);
   const senderStudentRef = db.collection('studentProfiles').doc(caller.uid);
@@ -149,7 +83,8 @@ export const sendConnectionRequest = onCall(CALLABLE_OPTIONS, async (request) =>
 
   await db.runTransaction(async (tx) => {
     const [
-      connSnap,
+      lockSnap,
+      legacyConnSnap,
       senderUserSnap,
       receiverUserSnap,
       senderStudentSnap,
@@ -157,7 +92,8 @@ export const sendConnectionRequest = onCall(CALLABLE_OPTIONS, async (request) =>
       receiverStudentSnap,
       receiverAlumniSnap,
     ] = await Promise.all([
-      tx.get(connRef),
+      tx.get(lockRef),
+      tx.get(legacyConnRef),
       tx.get(senderUserRef),
       tx.get(receiverUserRef),
       tx.get(senderStudentRef),
@@ -213,13 +149,18 @@ export const sendConnectionRequest = onCall(CALLABLE_OPTIONS, async (request) =>
       );
     }
 
-    if (connSnap.exists) {
-      const prev = connSnap.data()!;
-      if (prev.status === 'accepted') {
+    const activeState = lockSnap.exists
+      ? lockSnap.data()!
+      : legacyConnSnap.exists
+        ? legacyConnSnap.data()!
+        : null;
+
+    if (activeState) {
+      if (activeState.status === 'accepted') {
         throw new HttpsError('already-exists', 'You are already connected with this member.');
       }
-      if (prev.status === 'pending') {
-        if (prev.senderUid === caller.uid) {
+      if (activeState.status === 'pending') {
+        if (activeState.senderUid === caller.uid) {
           throw new HttpsError(
             'already-exists',
             'You already have a pending connection request to this member.'
@@ -237,6 +178,7 @@ export const sendConnectionRequest = onCall(CALLABLE_OPTIONS, async (request) =>
 
     tx.set(connRef, {
       requestId,
+      pairLockId: lockId,
       participantUids: [caller.uid, input.receiverUid],
       senderUid: caller.uid,
       receiverUid: input.receiverUid,
@@ -261,19 +203,30 @@ export const sendConnectionRequest = onCall(CALLABLE_OPTIONS, async (request) =>
       respondedAt: null,
     });
 
-    const notifRef = db.collection('notifications').doc();
-    tx.set(notifRef, {
-      notificationId: notifRef.id,
-      recipientUid: input.receiverUid,
-      actorUid: caller.uid,
-      title: `${senderSnapshot.displayName} sent you a connection request`,
-      message: trimmedMessage || `${senderSnapshot.branchCode} • ${senderSnapshot.departmentId}`,
-      category: 'network',
-      targetTab: 'dashboard',
-      relatedId: requestId,
-      unread: true,
-      createdAt: now,
+    tx.set(lockRef, {
+      lockId,
+      participantUids: participantUidsSorted,
+      activeRequestId: requestId,
+      senderUid: caller.uid,
+      receiverUid: input.receiverUid,
+      status: 'pending',
+      updatedAt: now,
     });
+
+    enqueueNotificationInTransaction(
+      db,
+      tx,
+      {
+        recipientUid: input.receiverUid,
+        actorUid: caller.uid,
+        title: `${senderSnapshot.displayName} sent you a connection request`,
+        message: trimmedMessage || `${senderSnapshot.branchCode} • ${senderSnapshot.departmentId}`,
+        category: 'network',
+        targetTab: 'dashboard',
+        relatedId: requestId,
+      },
+      now
+    );
 
     tx.set(
       db.collection('auditLogs').doc(),
@@ -319,6 +272,12 @@ export const respondToConnectionRequest = onCall(CALLABLE_OPTIONS, async (reques
       );
     }
 
+    const senderUid = String(connData.senderUid);
+    const receiverUid = String(connData.receiverUid);
+    const { lockId, participantUidsSorted } = buildPairLock(senderUid, receiverUid);
+    const lockRef = db.collection('connectionActiveLocks').doc(lockId);
+    const lockSnap = await tx.get(lockRef);
+
     const now = FieldValue.serverTimestamp();
     tx.update(connRef, {
       status: nextStatus,
@@ -326,20 +285,38 @@ export const respondToConnectionRequest = onCall(CALLABLE_OPTIONS, async (reques
       respondedAt: now,
     });
 
-    if (nextStatus === 'accepted') {
-      const notifRef = db.collection('notifications').doc();
-      tx.set(notifRef, {
-        notificationId: notifRef.id,
-        recipientUid: String(connData.senderUid),
-        actorUid: caller.uid,
-        title: `${String(connData.receiverName || 'MSGI Member')} accepted your connection request`,
-        message: 'You are now connected in the MSGI One network.',
-        category: 'network',
-        targetTab: 'dashboard',
-        relatedId: input.requestId,
-        unread: true,
-        createdAt: now,
+    if (lockSnap.exists && lockSnap.data()?.activeRequestId === input.requestId) {
+      tx.update(lockRef, {
+        status: nextStatus,
+        updatedAt: now,
       });
+    } else if (!lockSnap.exists) {
+      tx.set(lockRef, {
+        lockId,
+        participantUids: participantUidsSorted,
+        activeRequestId: input.requestId,
+        senderUid,
+        receiverUid,
+        status: nextStatus,
+        updatedAt: now,
+      });
+    }
+
+    if (nextStatus === 'accepted') {
+      enqueueNotificationInTransaction(
+        db,
+        tx,
+        {
+          recipientUid: String(connData.senderUid),
+          actorUid: caller.uid,
+          title: `${String(connData.receiverName || 'MSGI Member')} accepted your connection request`,
+          message: 'You are now connected in the MSGI One network.',
+          category: 'network',
+          targetTab: 'dashboard',
+          relatedId: input.requestId,
+        },
+        now
+      );
     }
 
     tx.set(
@@ -385,11 +362,34 @@ export const cancelConnectionRequest = onCall(CALLABLE_OPTIONS, async (request) 
       );
     }
 
+    const senderUid = String(connData.senderUid);
+    const receiverUid = String(connData.receiverUid);
+    const { lockId, participantUidsSorted } = buildPairLock(senderUid, receiverUid);
+    const lockRef = db.collection('connectionActiveLocks').doc(lockId);
+    const lockSnap = await tx.get(lockRef);
+
     const now = FieldValue.serverTimestamp();
     tx.update(connRef, {
       status: 'cancelled',
       updatedAt: now,
     });
+
+    if (lockSnap.exists && lockSnap.data()?.activeRequestId === input.requestId) {
+      tx.update(lockRef, {
+        status: 'cancelled',
+        updatedAt: now,
+      });
+    } else if (!lockSnap.exists) {
+      tx.set(lockRef, {
+        lockId,
+        participantUids: participantUidsSorted,
+        activeRequestId: input.requestId,
+        senderUid,
+        receiverUid,
+        status: 'cancelled',
+        updatedAt: now,
+      });
+    }
 
     tx.set(
       db.collection('auditLogs').doc(),
@@ -542,19 +542,20 @@ export const submitMentorshipRequest = onCall(CALLABLE_OPTIONS, async (request) 
       updatedAt: now,
     });
 
-    const notifRef = db.collection('notifications').doc();
-    tx.set(notifRef, {
-      notificationId: notifRef.id,
-      recipientUid: input.mentorUid,
-      actorUid: caller.uid,
-      title: `New mentorship request from ${menteeSnapshot.displayName}`,
-      message: `${input.topic} (${input.preferredFormat})`,
-      category: 'mentor',
-      targetTab: 'mentorship',
-      relatedId: mentorshipRef.id,
-      unread: true,
-      createdAt: now,
-    });
+    enqueueNotificationInTransaction(
+      db,
+      tx,
+      {
+        recipientUid: input.mentorUid,
+        actorUid: caller.uid,
+        title: `New mentorship request from ${menteeSnapshot.displayName}`,
+        message: `${input.topic} (${input.preferredFormat})`,
+        category: 'mentor',
+        targetTab: 'mentorship',
+        relatedId: mentorshipRef.id,
+      },
+      now
+    );
 
     tx.set(
       db.collection('auditLogs').doc(),
@@ -640,7 +641,6 @@ export const respondToMentorshipRequest = onCall(CALLABLE_OPTIONS, async (reques
       });
     }
 
-    const notifRef = db.collection('notifications').doc();
     const title =
       nextStatus === 'accepted'
         ? `${String(reqData.mentorName || 'Mentor')} accepted your mentorship request`
@@ -648,18 +648,20 @@ export const respondToMentorshipRequest = onCall(CALLABLE_OPTIONS, async (reques
           ? `${String(reqData.mentorName || 'Mentor')} declined your mentorship request`
           : `Mentorship session with ${String(reqData.mentorName || 'Mentor')} marked completed`;
 
-    tx.set(notifRef, {
-      notificationId: notifRef.id,
-      recipientUid: String(reqData.menteeUid),
-      actorUid: caller.uid,
-      title,
-      message: String(reqData.topic || 'Mentorship session'),
-      category: 'mentor',
-      targetTab: 'mentorship',
-      relatedId: input.requestId,
-      unread: true,
-      createdAt: now,
-    });
+    enqueueNotificationInTransaction(
+      db,
+      tx,
+      {
+        recipientUid: String(reqData.menteeUid),
+        actorUid: caller.uid,
+        title,
+        message: String(reqData.topic || 'Mentorship session'),
+        category: 'mentor',
+        targetTab: 'mentorship',
+        relatedId: input.requestId,
+      },
+      now
+    );
 
     tx.set(
       db.collection('auditLogs').doc(),

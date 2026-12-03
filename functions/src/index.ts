@@ -23,6 +23,11 @@ import {
 import { ensureRoleProfileInTransaction } from './profileProvisioning';
 import { enforceRateLimit } from './rateLimit';
 import {
+  applyRevokeUserLocationInTransaction,
+  extractCountedCityFromUserLocation,
+  readUserShardsInTransaction,
+} from './shared/locationAggregation';
+import {
   approveUserVerificationSchema,
   createInitialAdminSchema,
   importInstitutionalRosterSchema,
@@ -501,6 +506,7 @@ export const approveUserVerification = onCall(BASE_CALLABLE_OPTIONS, async (requ
   const alumniRef = db.collection('alumniProfiles').doc(input.targetUid);
   const studentPrivateRef = studentRef.collection('private').doc('academic');
   const alumniPrivateRef = alumniRef.collection('private').doc('academic');
+  const locRef = db.collection('userLocations').doc(input.targetUid);
 
   const txResult = await db.runTransaction(async (tx) => {
     const [
@@ -510,6 +516,7 @@ export const approveUserVerification = onCall(BASE_CALLABLE_OPTIONS, async (requ
       alumniSnap,
       studentPrivateSnap,
       alumniPrivateSnap,
+      locSnap,
     ] = await Promise.all([
       tx.get(userRef),
       tx.get(reqRef),
@@ -517,6 +524,7 @@ export const approveUserVerification = onCall(BASE_CALLABLE_OPTIONS, async (requ
       tx.get(alumniRef),
       tx.get(studentPrivateRef),
       tx.get(alumniPrivateRef),
+      tx.get(locRef),
     ]);
 
     if (!userSnap.exists || !reqSnap.exists) {
@@ -550,6 +558,13 @@ export const approveUserVerification = onCall(BASE_CALLABLE_OPTIONS, async (requ
 
     const finalRole: UserRole =
       input.role ?? (reqData.requestedRole === 'alumni' ? 'alumni' : 'student');
+    const shouldRevokeLocation = finalRole !== 'alumni';
+    const countedCityId = shouldRevokeLocation
+      ? extractCountedCityFromUserLocation(locSnap)
+      : null;
+    const locShardMap = countedCityId
+      ? await readUserShardsInTransaction(tx, db, input.targetUid, [countedCityId])
+      : new Map();
     const now = FieldValue.serverTimestamp();
     const branchCode = String(userData.branchCode || reqData.branchCode);
     const departmentId = String(userData.departmentId || reqData.departmentId);
@@ -609,6 +624,18 @@ export const approveUserVerification = onCall(BASE_CALLABLE_OPTIONS, async (requ
       rejectionReason: null,
     });
 
+    if (shouldRevokeLocation) {
+      applyRevokeUserLocationInTransaction({
+        tx,
+        db,
+        uid: input.targetUid,
+        locSnap,
+        shardStateMap: locShardMap,
+        revokedReason: 'role_changed',
+        now,
+      });
+    }
+
     tx.set(
       db.collection('auditLogs').doc(),
       buildAuditLogPayload({
@@ -662,13 +689,15 @@ export const rejectUserVerification = onCall(BASE_CALLABLE_OPTIONS, async (reque
   const reqRef = db.collection('verificationRequests').doc(input.targetUid);
   const studentRef = db.collection('studentProfiles').doc(input.targetUid);
   const alumniRef = db.collection('alumniProfiles').doc(input.targetUid);
+  const locRef = db.collection('userLocations').doc(input.targetUid);
 
   const txResult = await db.runTransaction(async (tx) => {
-    const [userSnap, reqSnap, studentSnap, alumniSnap] = await Promise.all([
+    const [userSnap, reqSnap, studentSnap, alumniSnap, locSnap] = await Promise.all([
       tx.get(userRef),
       tx.get(reqRef),
       tx.get(studentRef),
       tx.get(alumniRef),
+      tx.get(locRef),
     ]);
 
     if (!userSnap.exists || !reqSnap.exists) {
@@ -689,6 +718,10 @@ export const rejectUserVerification = onCall(BASE_CALLABLE_OPTIONS, async (reque
         : null;
     const lockRef = lockId ? db.collection('registerLocks').doc(lockId) : null;
     const lockSnap = lockRef ? await tx.get(lockRef) : null;
+    const countedCityId = extractCountedCityFromUserLocation(locSnap);
+    const locShardMap = countedCityId
+      ? await readUserShardsInTransaction(tx, db, input.targetUid, [countedCityId])
+      : new Map();
 
     const currentRole: UserRole =
       userData.role === 'alumni' || userData.role === 'admin' ? userData.role : 'student';
@@ -722,6 +755,15 @@ export const rejectUserVerification = onCall(BASE_CALLABLE_OPTIONS, async (reque
         updatedAt: now,
       });
     }
+    applyRevokeUserLocationInTransaction({
+      tx,
+      db,
+      uid: input.targetUid,
+      locSnap,
+      shardStateMap: locShardMap,
+      revokedReason: 'verification_rejected',
+      now,
+    });
 
     let releasedPendingLock = false;
     if (
@@ -794,6 +836,7 @@ export const setUserRole = onCall(BASE_CALLABLE_OPTIONS, async (request) => {
   const alumniRef = db.collection('alumniProfiles').doc(input.targetUid);
   const studentPrivateRef = studentRef.collection('private').doc('academic');
   const alumniPrivateRef = alumniRef.collection('private').doc('academic');
+  const locRef = db.collection('userLocations').doc(input.targetUid);
 
   const txResult = await db.runTransaction(async (tx) => {
     const [
@@ -803,6 +846,7 @@ export const setUserRole = onCall(BASE_CALLABLE_OPTIONS, async (request) => {
       alumniSnap,
       studentPrivateSnap,
       alumniPrivateSnap,
+      locSnap,
     ] = await Promise.all([
       tx.get(userRef),
       tx.get(reqRef),
@@ -810,6 +854,7 @@ export const setUserRole = onCall(BASE_CALLABLE_OPTIONS, async (request) => {
       tx.get(alumniRef),
       tx.get(studentPrivateRef),
       tx.get(alumniPrivateRef),
+      tx.get(locRef),
     ]);
 
     if (!userSnap.exists) {
@@ -850,6 +895,15 @@ export const setUserRole = onCall(BASE_CALLABLE_OPTIONS, async (request) => {
     const batchId = String(userData.batchId || `${branchCode}-2021-2025`);
     const reqData = reqSnap.exists ? reqSnap.data() : undefined;
 
+    const shouldRevokeLocationForRole =
+      input.role !== 'alumni' || verificationStatus !== 'verified';
+    const countedCityIdRole = shouldRevokeLocationForRole
+      ? extractCountedCityFromUserLocation(locSnap)
+      : null;
+    const locShardMapRole = countedCityIdRole
+      ? await readUserShardsInTransaction(tx, db, input.targetUid, [countedCityIdRole])
+      : new Map();
+
     if (verificationStatus === 'verified' && (input.role === 'student' || input.role === 'alumni')) {
       ensureRoleProfileInTransaction(tx, db, {
         uid: input.targetUid,
@@ -880,6 +934,18 @@ export const setUserRole = onCall(BASE_CALLABLE_OPTIONS, async (request) => {
       role: input.role,
       updatedAt: now,
     });
+
+    if (shouldRevokeLocationForRole) {
+      applyRevokeUserLocationInTransaction({
+        tx,
+        db,
+        uid: input.targetUid,
+        locSnap,
+        shardStateMap: locShardMapRole,
+        revokedReason: 'role_changed',
+        now,
+      });
+    }
 
     tx.set(
       db.collection('auditLogs').doc(),
@@ -936,12 +1002,14 @@ export const setUserActiveStatus = onCall(BASE_CALLABLE_OPTIONS, async (request)
   const userRef = db.collection('users').doc(input.targetUid);
   const studentRef = db.collection('studentProfiles').doc(input.targetUid);
   const alumniRef = db.collection('alumniProfiles').doc(input.targetUid);
+  const locRef = db.collection('userLocations').doc(input.targetUid);
 
   const txResult = await db.runTransaction(async (tx) => {
-    const [userSnap, studentSnap, alumniSnap] = await Promise.all([
+    const [userSnap, studentSnap, alumniSnap, locSnap] = await Promise.all([
       tx.get(userRef),
       tx.get(studentRef),
       tx.get(alumniRef),
+      tx.get(locRef),
     ]);
     if (!userSnap.exists) {
       throw new HttpsError('not-found', 'Target user document does not exist.');
@@ -971,6 +1039,13 @@ export const setUserActiveStatus = onCall(BASE_CALLABLE_OPTIONS, async (request)
     const role = (userData.role as UserRole) || 'student';
     const verificationStatus = (userData.verificationStatus as VerificationStatus) || 'pending';
 
+    const countedCityIdDeact = !input.isActive
+      ? extractCountedCityFromUserLocation(locSnap)
+      : null;
+    const locShardMapDeact = countedCityIdDeact
+      ? await readUserShardsInTransaction(tx, db, input.targetUid, [countedCityIdDeact])
+      : new Map();
+
     tx.update(userRef, {
       isActive: input.isActive,
       updatedAt: now,
@@ -995,6 +1070,15 @@ export const setUserActiveStatus = onCall(BASE_CALLABLE_OPTIONS, async (request)
           updatedAt: now,
         });
       }
+      applyRevokeUserLocationInTransaction({
+        tx,
+        db,
+        uid: input.targetUid,
+        locSnap,
+        shardStateMap: locShardMapDeact,
+        revokedReason: 'account_deactivated',
+        now,
+      });
     } else if (verificationStatus === 'verified') {
       if (role === 'student' && studentSnap.exists) {
         tx.update(studentRef, {
@@ -1255,3 +1339,23 @@ export {
   respondToMentorshipRequest,
   cancelMentorshipRequest,
 } from './networking';
+
+export {
+  reportContent,
+  resolveContentReport,
+} from './moderation';
+
+export {
+  syncStudentSearchKeywords,
+  syncAlumniSearchKeywords,
+} from './searchKeywordsSync';
+
+export {
+  enableAlumniLocationSharing,
+  updateAlumniLocation,
+  disableAlumniLocationSharing,
+  getAlumniMapDiscovery,
+  syncAlumniLocationOnProfileWrite,
+  syncGeoChapterSummaryOnShardWrite,
+  reconcileGeoChapterSummaries,
+} from './locationDiscovery';

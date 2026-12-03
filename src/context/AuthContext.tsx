@@ -20,6 +20,12 @@ import {
   mapDocumentsToPortalIdentity,
   userRepository,
 } from '../repositories/userRepository';
+import { dashboardRepository } from '../services/firestore/dashboardRepository';
+import { directoryRepository } from '../services/firestore/directoryRepository';
+import { locationRepository } from '../services/firestore/locationRepository';
+import { profileRepository } from '../services/firestore/profileRepository';
+import { clearAllCursorRegistries } from '../services/firestore/pagination';
+import { clearAllRealtimeSubscriptions } from '../services/firestore/realtimeHub';
 import { UserRole, VerificationStatus } from '../types';
 import {
   AlumniRegistrationInput,
@@ -90,16 +96,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Deduplicate concurrent auth-state / manual hydrations and prevent stale overwrites.
   const hydrationSeqRef = useRef(0);
   const inFlightHydrationRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
+  const activeUidRef = useRef<string | null>(null);
   // Hold register numbers strictly in React memory during the active registration session (never sessionStorage).
   const draftRegisterNumbersRef = useRef<Record<string, string>>({});
 
+  const cleanupSessionCaches = useCallback(() => {
+    try {
+      dashboardRepository.clearSummaryCache?.();
+    } catch {
+      // Safe cleanup on logout/UID switch.
+    }
+    try {
+      directoryRepository.clearCursorCache?.();
+    } catch {
+      // Safe cleanup on logout/UID switch.
+    }
+    try {
+      clearAllRealtimeSubscriptions?.();
+    } catch {
+      // Safe cleanup on logout/UID switch.
+    }
+    try {
+      clearAllCursorRegistries?.();
+    } catch {
+      // Safe cleanup on logout/UID switch.
+    }
+    try {
+      locationRepository.clearCache?.();
+    } catch {
+      // Safe cleanup on logout/UID switch.
+    }
+  }, []);
+
   const clearSessionState = useCallback(() => {
+    activeUidRef.current = null;
+    cleanupSessionCaches();
     setFirebaseUser(null);
     setUserProfile(null);
     setIdentity(null);
     setClaims(EMPTY_CLAIMS);
     setVerificationRequest(null);
-  }, []);
+  }, [cleanupSessionCaches]);
 
   const hydrateUserSession = useCallback(
     async (user: User | null, options?: { force?: boolean }) => {
@@ -110,6 +147,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsLoading(false);
         return;
       }
+
+      if (activeUidRef.current !== null && activeUidRef.current !== user.uid) {
+        cleanupSessionCaches();
+        setIdentity(null);
+        setUserProfile(null);
+        setVerificationRequest(null);
+      }
+      activeUidRef.current = user.uid;
 
       const hydrationKey = `${user.uid}:${user.emailVerified}`;
       if (
@@ -179,10 +224,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const effectiveRole = parsedClaims.role;
             const [studentProfile, alumniProfile] = await Promise.all([
               effectiveRole === 'student'
-                ? userRepository.getStudentProfile(user.uid)
+                ? profileRepository.getStudentProfile(user.uid)
                 : Promise.resolve(null),
-              effectiveRole === 'alumni'
-                ? userRepository.getAlumniProfile(user.uid)
+              effectiveRole === 'alumni' || effectiveRole === 'admin'
+                ? profileRepository.getAlumniProfile(user.uid)
                 : Promise.resolve(null),
             ]);
             if (seq !== hydrationSeqRef.current) return;
@@ -215,7 +260,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       inFlightHydrationRef.current = { key: hydrationKey, promise: run };
       return run;
     },
-    [clearSessionState]
+    [cleanupSessionCaches, clearSessionState]
   );
 
   useEffect(() => {
@@ -251,10 +296,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!userDoc || userDoc.isActive === false) return;
     const [studentProfile, alumniProfile] = await Promise.all([
       claims.role === 'student'
-        ? userRepository.getStudentProfile(firebaseUser.uid)
+        ? profileRepository.getStudentProfile(firebaseUser.uid)
         : Promise.resolve(null),
-      claims.role === 'alumni'
-        ? userRepository.getAlumniProfile(firebaseUser.uid)
+      claims.role === 'alumni' || claims.role === 'admin'
+        ? profileRepository.getAlumniProfile(firebaseUser.uid)
         : Promise.resolve(null),
     ]);
     setUserProfile(userDoc);
@@ -415,25 +460,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateBio = useCallback(
     async (bio: string) => {
-      if (!firebaseUser) return;
-      await userRepository.updateProfileBio(firebaseUser.uid, bio);
+      if (!firebaseUser || !identity) {
+        throw new Error('You must be signed in to update your bio.');
+      }
+      await profileRepository.updateProfileBio(firebaseUser.uid, identity.userRole, bio);
       setIdentity((prev) => (prev ? { ...prev, bio } : prev));
     },
-    [firebaseUser]
+    [firebaseUser, identity]
   );
 
   const toggleMentorAvailability = useCallback(async () => {
-    if (!firebaseUser || !identity) return false;
+    if (!firebaseUser || !identity) {
+      throw new Error('You must be signed in to update mentorship availability.');
+    }
     const nextValue = !identity.isMentor;
-    await userRepository.updateMentorshipAvailability(firebaseUser.uid, nextValue);
+    await profileRepository.updateMentorshipAvailability(firebaseUser.uid, nextValue);
     setIdentity((prev) => (prev ? { ...prev, isMentor: nextValue } : prev));
     return nextValue;
   }, [firebaseUser, identity]);
 
   const toggleContactPermission = useCallback(async () => {
-    if (!firebaseUser || !identity) return false;
+    if (!firebaseUser || !identity) {
+      throw new Error('You must be signed in to update contact visibility.');
+    }
     const nextValue = !identity.contactPermitted;
-    await userRepository.updateContactPermission(firebaseUser.uid, nextValue);
+    await profileRepository.updateContactPermission(firebaseUser.uid, nextValue);
     setIdentity((prev) => (prev ? { ...prev, contactPermitted: nextValue } : prev));
     return nextValue;
   }, [firebaseUser, identity]);

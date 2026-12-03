@@ -7,6 +7,10 @@ import {
   rosterCsvRecordSchema,
   studentRegistrationSchema,
 } from '../../src/services/validationSchemas';
+import {
+  buildProfileSearchKeywords,
+  extractSearchTokens,
+} from '../../src/utils/searchKeywords';
 
 describe('Phase 1 Zod Validation Schemas', () => {
   it('validates login credentials', () => {
@@ -123,5 +127,22 @@ describe('Phase 1 Zod Validation Schemas', () => {
         expectedRole: 'admin',
       }).success
     ).toBe(false);
+  });
+
+  it('filters >=8-digit numeric PII and oversized tokens from generated searchKeywords', () => {
+    const tokens = extractSearchTokens('Priya 311522104011 9876543210 CSE 2026');
+    expect(tokens).toEqual(['priya', 'cse', '2026']);
+
+    const keywords = buildProfileSearchKeywords({
+      displayName: 'Priya S',
+      headline: 'Contact 9876543210 or 311522104011',
+      branchCode: 'MSEC',
+      departmentId: 'CSE',
+      skills: ['TypeScript', 'a'.repeat(55)],
+    });
+    expect(keywords).not.toContain('9876543210');
+    expect(keywords).not.toContain('311522104011');
+    expect(keywords).not.toContain('a'.repeat(55));
+    expect(keywords).toContain('typescript');
   });
 });

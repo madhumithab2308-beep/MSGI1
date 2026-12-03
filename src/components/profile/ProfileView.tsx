@@ -213,7 +213,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           setFormError(formatValidationError(parsed.error));
           return;
         }
-        await profileRepository.updateStudentProfile(identity.uid, parsed.data);
+        await profileRepository.updateStudentProfile(identity.uid, parsed.data, {
+          branchCode: studentDoc?.branchCode ?? identity.branchCode,
+          departmentId: studentDoc?.departmentId ?? identity.department,
+          batchId: studentDoc?.batchId ?? `${identity.branchCode}-${identity.batchLabel}`,
+        });
       } else if (alumniDoc) {
         const payload: AlumniEditableProfileInput = {
           ...alumniForm,
@@ -230,7 +234,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           setFormError(formatValidationError(parsedContact.error));
           return;
         }
-        await profileRepository.updateAlumniProfile(identity.uid, parsed.data);
+        await profileRepository.updateAlumniProfile(identity.uid, parsed.data, {
+          branchCode: alumniDoc.branchCode ?? identity.branchCode,
+          departmentId: alumniDoc.departmentId ?? identity.department,
+          batchId: alumniDoc.batchId ?? `${identity.branchCode}-${identity.batchLabel}`,
+        });
         await profileRepository.saveAlumniPrivateContact(identity.uid, parsedContact.data);
         setPrivateContact(parsedContact.data);
       } else {

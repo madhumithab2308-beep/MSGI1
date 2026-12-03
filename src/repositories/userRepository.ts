@@ -13,6 +13,7 @@ import {
 import { FIREBASE_COLLECTIONS, getFirebaseFirestore } from '../config/firebase';
 import { MSGI_BRANCHES } from '../data/msgiBranches';
 import { IUserRepository } from '../repositories/interfaces';
+import { profileRepository } from '../services/firestore/profileRepository';
 import {
   AlumniProfileDocument,
   AuthSessionClaims,
@@ -77,6 +78,7 @@ export function mapDocumentsToPortalIdentity(params: {
       careerInterests: studentProfile.careerInterests ?? [],
       linkedinUrl: studentProfile.linkedinUrl || '',
       githubUrl: studentProfile.githubUrl || '',
+      hasAlumniProfile: false,
       isDevelopmentSession: false,
     };
   }
@@ -120,6 +122,7 @@ export function mapDocumentsToPortalIdentity(params: {
     openToInternships: Boolean(alumniProfile?.openToInternships),
     experienceSummary: alumniProfile?.experienceSummary || '',
     linkedinUrl: alumniProfile?.linkedinUrl || '',
+    hasAlumniProfile: Boolean(alumniProfile),
     isDevelopmentSession: false,
   };
 }
@@ -130,20 +133,6 @@ export class FirestoreUserRepository implements IUserRepository {
     const snap = await getDoc(doc(db, FIREBASE_COLLECTIONS.users, uid));
     if (!snap.exists()) return null;
     return snap.data() as UserDocument;
-  }
-
-  async getStudentProfile(uid: string): Promise<StudentProfileDocument | null> {
-    const db = await getFirebaseFirestore();
-    const snap = await getDoc(doc(db, FIREBASE_COLLECTIONS.studentProfiles, uid));
-    if (!snap.exists()) return null;
-    return snap.data() as StudentProfileDocument;
-  }
-
-  async getAlumniProfile(uid: string): Promise<AlumniProfileDocument | null> {
-    const db = await getFirebaseFirestore();
-    const snap = await getDoc(doc(db, FIREBASE_COLLECTIONS.alumniProfiles, uid));
-    if (!snap.exists()) return null;
-    return snap.data() as AlumniProfileDocument;
   }
 
   async getVerificationRequest(uid: string): Promise<VerificationRequestDocument | null> {
@@ -188,8 +177,10 @@ export class FirestoreUserRepository implements IUserRepository {
     const userDoc = await this.getUserDocument(uid);
     if (!userDoc) return null;
     const [studentProfile, alumniProfile] = await Promise.all([
-      userDoc.role === 'student' ? this.getStudentProfile(uid) : Promise.resolve(null),
-      userDoc.role === 'alumni' ? this.getAlumniProfile(uid) : Promise.resolve(null),
+      userDoc.role === 'student' ? profileRepository.getStudentProfile(uid) : Promise.resolve(null),
+      userDoc.role === 'alumni' || userDoc.role === 'admin'
+        ? profileRepository.getAlumniProfile(uid)
+        : Promise.resolve(null),
     ]);
     return mapDocumentsToPortalIdentity({
       userDoc,
@@ -202,36 +193,6 @@ export class FirestoreUserRepository implements IUserRepository {
       },
       studentProfile,
       alumniProfile,
-    });
-  }
-
-  async updateProfileBio(uid: string, bio: string): Promise<void> {
-    const userDoc = await this.getUserDocument(uid);
-    if (!userDoc) return;
-    const db = await getFirebaseFirestore();
-    const targetCollection =
-      userDoc.role === 'student'
-        ? FIREBASE_COLLECTIONS.studentProfiles
-        : FIREBASE_COLLECTIONS.alumniProfiles;
-    await updateDoc(doc(db, targetCollection, uid), {
-      bio: bio.trim().slice(0, 1000),
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  async updateMentorshipAvailability(uid: string, isMentor: boolean): Promise<void> {
-    const db = await getFirebaseFirestore();
-    await updateDoc(doc(db, FIREBASE_COLLECTIONS.alumniProfiles, uid), {
-      isMentor,
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  async updateContactPermission(uid: string, contactPermitted: boolean): Promise<void> {
-    const db = await getFirebaseFirestore();
-    await updateDoc(doc(db, FIREBASE_COLLECTIONS.alumniProfiles, uid), {
-      contactPermitted,
-      updatedAt: serverTimestamp(),
     });
   }
 }

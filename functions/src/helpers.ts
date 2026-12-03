@@ -3,9 +3,11 @@ import * as admin from 'firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { defineSecret } from 'firebase-functions/params';
 import { CallableRequest, HttpsError } from 'firebase-functions/v2/https';
+import { deleteValidatedStorageObject, CleanupStorageObjectResult } from './shared/storageCleanup';
 
 export const INITIAL_ADMIN_BOOTSTRAP_SECRET = defineSecret('INITIAL_ADMIN_BOOTSTRAP_SECRET');
 export const ROSTER_HASH_PEPPER = defineSecret('ROSTER_HASH_PEPPER');
+export const MAP_CURSOR_HMAC_SECRET = defineSecret('MAP_CURSOR_HMAC_SECRET');
 
 export type UserRole = 'student' | 'alumni' | 'admin';
 export type VerificationStatus = 'pending' | 'verified' | 'rejected';
@@ -73,6 +75,23 @@ export function getBootstrapSecret(): string {
     throw new HttpsError(
       'failed-precondition',
       'Initial admin bootstrap secret is not configured on the server.'
+    );
+  }
+  return secret;
+}
+
+/**
+ * Retrieves the Secret Manager-backed cursor HMAC signing secret.
+ * Fails closed when unavailable so pagination cursors are never signed with a fallback key.
+ */
+export function getMapCursorHmacSecret(explicitSecret?: string): string {
+  const secret = (
+    explicitSecret ?? readSecretOrEnv(MAP_CURSOR_HMAC_SECRET, 'MAP_CURSOR_HMAC_SECRET')
+  ).trim();
+  if (!secret) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Server map cursor configuration is unavailable.'
     );
   }
   return secret;
@@ -343,36 +362,17 @@ export async function revokeAuthClaimsForDeactivatedUser(uid: string): Promise<v
   await admin.auth().setCustomUserClaims(uid, { isActive: false });
 }
 
-export interface CleanupDocumentResult {
-  deleted: boolean;
-  skipped?: boolean;
-  error?: string;
-}
+export type CleanupDocumentResult = CleanupStorageObjectResult;
 
 export async function cleanupVerificationDocumentObject(
   storagePath: unknown,
   expectedUid?: string,
-  deleteFile: (path: string) => Promise<unknown> = (path) =>
-    admin.storage().bucket().file(path).delete({ ignoreNotFound: true })
+  deleteFile?: (path: string) => Promise<unknown>
 ): Promise<CleanupDocumentResult> {
-  if (typeof storagePath !== 'string' || !storagePath.startsWith('verification-documents/')) {
-    return { deleted: false, skipped: true };
-  }
-  if (expectedUid && !storagePath.startsWith(`verification-documents/${expectedUid}/`)) {
-    console.warn('Skipped verification document cleanup due to ownership mismatch', {
-      expectedUid,
-    });
-    return { deleted: false, skipped: true, error: 'ownership_mismatch' };
-  }
-  try {
-    await deleteFile(storagePath);
-    return { deleted: true };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.warn('Verification document cleanup failed', {
-      expectedUid: expectedUid ?? null,
-      error: message,
-    });
-    return { deleted: false, error: message };
-  }
+  return deleteValidatedStorageObject(
+    storagePath,
+    'verification-documents/',
+    expectedUid,
+    deleteFile
+  );
 }

@@ -1,6 +1,7 @@
 import * as admin from 'firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { UserRole } from './helpers';
+import { buildProfileSearchKeywords } from './searchKeywords';
 
 const BRANCH_NAMES: Record<string, string> = {
   MSEC: 'Meenakshi Sundararajan Engineering College',
@@ -69,10 +70,20 @@ export function ensureRoleProfileInTransaction(
 
   if (params.targetRole === 'student') {
     if (!params.existingStudentSnap?.exists) {
+      const headline = `${params.departmentId} Student @ ${BRANCH_NAMES[params.branchCode] || params.branchCode}`;
+      const searchKeywords = buildProfileSearchKeywords({
+        displayName: params.displayName,
+        headline,
+        branchCode: params.branchCode,
+        departmentId: params.departmentId,
+        batchId: params.batchId,
+        location: 'Chennai',
+        country: 'India',
+      });
       tx.set(studentRef, {
         uid: params.uid,
         displayName: params.displayName,
-        headline: `${params.departmentId} Student @ ${BRANCH_NAMES[params.branchCode] || params.branchCode}`,
+        headline,
         branchCode: params.branchCode,
         departmentId: params.departmentId,
         batchId: params.batchId,
@@ -87,11 +98,26 @@ export function ensureRoleProfileInTransaction(
         networkingOpen: params.profileActive,
         currentEducation: '',
         avatarUrl: params.avatarUrl,
+        searchKeywords,
         profileActive: params.profileActive,
         ...(params.profileActive ? {} : { archivedReason: 'verification_pending' }),
         updatedAt: params.now,
       });
     } else {
+      const existingData = params.existingStudentSnap.data() ?? {};
+      const searchKeywords = buildProfileSearchKeywords({
+        displayName: params.displayName,
+        headline: typeof existingData.headline === 'string' ? existingData.headline : '',
+        branchCode: params.branchCode,
+        departmentId: params.departmentId,
+        batchId: params.batchId,
+        currentEducation:
+          typeof existingData.currentEducation === 'string' ? existingData.currentEducation : '',
+        skills: Array.isArray(existingData.skills) ? (existingData.skills as string[]) : [],
+        careerInterests: Array.isArray(existingData.careerInterests)
+          ? (existingData.careerInterests as string[])
+          : [],
+      });
       tx.update(studentRef, {
         displayName: params.displayName,
         branchCode: params.branchCode,
@@ -101,8 +127,9 @@ export function ensureRoleProfileInTransaction(
         expectedGraduationYear: params.graduationYear,
         currentAcademicYear:
           params.currentAcademicYear ??
-          (params.existingStudentSnap.data()?.currentAcademicYear as number | undefined) ??
+          (existingData.currentAcademicYear as number | undefined) ??
           1,
+        searchKeywords,
         profileActive: params.profileActive,
         ...(params.profileActive
           ? { archivedReason: FieldValue.delete() }
@@ -147,10 +174,24 @@ export function ensureRoleProfileInTransaction(
     const company = params.currentCompany || 'MSGI Alumni Network';
 
     if (!params.existingAlumniSnap?.exists) {
+      const headline = params.currentCompany
+        ? `${jobTitle} @ ${company}`
+        : `${params.departmentId} Alumnus`;
+      const searchKeywords = buildProfileSearchKeywords({
+        displayName: params.displayName,
+        headline,
+        currentRole: jobTitle,
+        company,
+        branchCode: params.branchCode,
+        departmentId: params.departmentId,
+        batchId: params.batchId,
+        location: 'Chennai, India',
+        country: 'India',
+      });
       tx.set(alumniRef, {
         uid: params.uid,
         displayName: params.displayName,
-        headline: params.currentCompany ? `${jobTitle} @ ${company}` : `${params.departmentId} Alumnus`,
+        headline,
         branchCode: params.branchCode,
         departmentId: params.departmentId,
         batchId: params.batchId,
@@ -169,11 +210,29 @@ export function ensureRoleProfileInTransaction(
         experienceSummary: '',
         contactPermitted: false,
         avatarUrl: params.avatarUrl,
+        searchKeywords,
         profileActive: params.profileActive,
         ...(params.profileActive ? {} : { archivedReason: 'verification_pending' }),
         updatedAt: params.now,
       });
     } else {
+      const existingData = params.existingAlumniSnap.data() ?? {};
+      const searchKeywords = buildProfileSearchKeywords({
+        displayName: params.displayName,
+        headline: typeof existingData.headline === 'string' ? existingData.headline : '',
+        currentRole: typeof existingData.currentRole === 'string' ? existingData.currentRole : jobTitle,
+        company: typeof existingData.company === 'string' ? existingData.company : company,
+        industry: typeof existingData.industry === 'string' ? existingData.industry : '',
+        location: typeof existingData.location === 'string' ? existingData.location : 'Chennai, India',
+        country: typeof existingData.country === 'string' ? existingData.country : 'India',
+        branchCode: params.branchCode,
+        departmentId: params.departmentId,
+        batchId: params.batchId,
+        skills: Array.isArray(existingData.skills) ? (existingData.skills as string[]) : [],
+        mentorTopics: Array.isArray(existingData.mentorTopics)
+          ? (existingData.mentorTopics as string[])
+          : [],
+      });
       tx.update(alumniRef, {
         displayName: params.displayName,
         branchCode: params.branchCode,
@@ -181,6 +240,7 @@ export function ensureRoleProfileInTransaction(
         batchId: params.batchId,
         admissionYear: params.admissionYear,
         graduationYear: params.graduationYear,
+        searchKeywords,
         profileActive: params.profileActive,
         ...(params.profileActive
           ? { archivedReason: FieldValue.delete() }

@@ -57,4 +57,5 @@ export interface DirectoryPageResult {
   items: DirectoryMemberCard[];
   hasMore: boolean;
   nextCursor: DirectoryCursor;
+  scannedExhausted?: boolean;
 }
