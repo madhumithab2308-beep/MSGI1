@@ -51,7 +51,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mobile/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+
+      - name: Install root shared dependencies
+        run: npm ci
 
       - name: Install mobile dependencies
         run: npm --prefix mobile ci
