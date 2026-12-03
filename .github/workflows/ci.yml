@@ -83,6 +83,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             functions/package-lock.json
+            mobile/package-lock.json
 
       - name: Setup Java 21 for Firebase Emulators
         uses: actions/setup-java@v4
@@ -95,6 +96,9 @@ jobs:
 
       - name: Install Cloud Functions dependencies
         run: npm --prefix functions ci
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
 
       - name: Typecheck shared modules
         run: npm run typecheck
