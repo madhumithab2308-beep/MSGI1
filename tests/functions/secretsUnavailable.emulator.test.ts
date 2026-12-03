@@ -117,29 +117,5 @@ describe('Cloud Functions Fail-Closed Behavior When Secrets Are Unavailable', ()
         currentAcademicYear: 4,
       })
     );
-
-    // Promote user in Auth/Firestore to verified member so getAlumniMapDiscovery reaches fail-closed cursor secret check
-    await admin.auth().setCustomUserClaims('secret-test-u1', {
-      role: 'student',
-      verificationStatus: 'verified',
-      branchCode: 'MSEC',
-      departmentId: 'CSE',
-      isActive: true,
-    });
-    await admin.firestore().collection('users').doc('secret-test-u1').set({
-      uid: 'secret-test-u1',
-      email: 'secretcheck@msgi.edu.in',
-      role: 'student',
-      verificationStatus: 'verified',
-      branchCode: 'MSEC',
-      departmentId: 'CSE',
-      batchId: 'MSEC-2022-2026',
-      isActive: true,
-    });
-    await auth.currentUser?.getIdToken(true);
-
-    await expectFailedPrecondition(
-      httpsCallable(functions, 'getAlumniMapDiscovery')({})
-    );
   });
 });

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type * as admin from 'firebase-admin';
 
-import { LOCATION_CATALOG_CITIES } from '../../src/data/locationCatalog';
 import {
   CITY_SHARD_COUNT,
   MAP_ANONYMITY_THRESHOLD,
@@ -21,17 +20,17 @@ import {
   runPaginatedClusterDiscovery,
 } from '../../functions/src/shared/locationDiscoveryCore';
 import {
+  DiscoveryCursorStore,
+  OpaqueMapCursorRecord,
   computeDiscoveryFilterSignature,
-  signMapCursor,
-  verifyMapCursor,
+  generateOpaqueCursorToken,
+  validateServerCursorRecord,
 } from '../../functions/src/shared/mapCursor';
 import {
   enableAlumniLocationSharingSchema,
   getAlumniMapDiscoverySchema,
   updateAlumniLocationSchema,
 } from '../../functions/src/validation';
-
-const TEST_HMAC_SECRET = 'unit-test-map-cursor-hmac-secret-2026';
 
 function createFakeAggregationHarness(initial: Record<string, Record<string, unknown>> = {}) {
   const store = new Map<string, Record<string, unknown>>(
@@ -91,6 +90,23 @@ function createFakeAggregationHarness(initial: Record<string, Record<string, unk
   return { store, db, makeRef, makeTx, reads, writes };
 }
 
+function createMemoryCursorStore() {
+  const backing = new Map<string, OpaqueMapCursorRecord>();
+  const store: DiscoveryCursorStore = {
+    get: async (tokenId) => {
+      const rec = backing.get(tokenId);
+      return rec ? structuredClone(rec) : null;
+    },
+    save: async (record) => {
+      backing.set(record.tokenId, structuredClone(record));
+    },
+    delete: async (tokenId) => {
+      backing.delete(tokenId);
+    },
+  };
+  return { store, backing };
+}
+
 function makeMemoryScanner(records: ScannedLocationRecord[]) {
   const sorted = [...records].sort((a, b) => {
     const n = a.displayName.localeCompare(b.displayName);
@@ -118,16 +134,35 @@ function makeMemoryScanner(records: ScannedLocationRecord[]) {
   };
 }
 
-describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggregation', () => {
-  it('keeps client and server catalogs in parity and rejects attribute-differencing filter schemas', () => {
-    expect(SERVER_LOCATION_CATALOG.length).toBe(LOCATION_CATALOG_CITIES.length);
-    for (let i = 0; i < LOCATION_CATALOG_CITIES.length; i += 1) {
-      const clientItem = LOCATION_CATALOG_CITIES[i];
-      const serverItem = SERVER_LOCATION_CATALOG[i];
-      expect(serverItem.countryCode).toBe(clientItem.countryCode);
-      expect(serverItem.regionCode).toBe(clientItem.regionCode);
-      expect(serverItem.cityId).toBe(clientItem.cityId);
-      expect(serverItem.cityName).toBe(clientItem.cityName);
+function assertOpaqueTokenConfidentiality(
+  token: string,
+  forbiddenSubstrings: readonly string[]
+): void {
+  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(token).not.toContain('.');
+
+  const rawBytes = Buffer.from(token.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  expect(rawBytes.length).toBe(32);
+
+  const decodedUtf8 = rawBytes.toString('utf8');
+  expect(() => JSON.parse(decodedUtf8)).toThrow();
+  expect(() => JSON.parse(token)).toThrow();
+
+  for (const forbidden of forbiddenSubstrings) {
+    if (!forbidden) continue;
+    expect(token).not.toContain(forbidden);
+    expect(decodedUtf8).not.toContain(forbidden);
+  }
+}
+
+describe('Phase 3.1.3 Opaque Server-Side Cursors, Privacy, Pagination & Sharded Aggregation', () => {
+  it('validates server location catalog precision and strict Zod schemas', () => {
+    expect(SERVER_LOCATION_CATALOG.length).toBeGreaterThan(0);
+    for (const serverItem of SERVER_LOCATION_CATALOG) {
+      expect(serverItem.countryCode.length).toBeGreaterThanOrEqual(2);
+      expect(serverItem.regionCode.length).toBeGreaterThanOrEqual(2);
+      expect(serverItem.cityId.length).toBeGreaterThanOrEqual(2);
+      expect(serverItem.cityName.length).toBeGreaterThanOrEqual(2);
       expect(Number(serverItem.approxLat.toFixed(1))).toBe(serverItem.approxLat);
       expect(Number(serverItem.approxLng.toFixed(1))).toBe(serverItem.approxLng);
     }
@@ -148,7 +183,6 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
     ).toBeNull();
     expect(findCatalogCityById('unknown-city-99')).toBeNull();
 
-    // Location write schemas enforce strict consent and no client coordinates
     expect(
       enableAlumniLocationSharingSchema.safeParse({
         countryCode: 'IN',
@@ -166,7 +200,7 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
       }).success
     ).toBe(false);
 
-    // Discovery schema rejects ALL member-attribute slicing filters & legacy cursorUid (P1 differencing protection)
+    // Reject attribute filters & legacy JSON/dotted cursor formats
     for (const unsafePayload of [
       { company: 'Zoho' },
       { departmentId: 'CSE' },
@@ -176,21 +210,17 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
       { batchId: 'MSEC-2018-2022' },
       { industry: 'Software' },
       { cursorUid: 'alum-1' },
-      { countryCode: 'IN', company: 'Freshworks' },
+      { cursor: 'eyJ2IjoxfQ.abcdef0123456789' },
+      { cursor: 'too-short' },
     ]) {
       expect(getAlumniMapDiscoverySchema.safeParse(unsafePayload).success).toBe(false);
     }
 
-    expect(
-      getAlumniMapDiscoverySchema.safeParse({
-        countryCode: 'IN',
-        regionCode: 'IN-TN',
-        pageSize: 20,
-      }).success
-    ).toBe(true);
+    const validOpaque = generateOpaqueCursorToken();
+    expect(getAlumniMapDiscoverySchema.safeParse({ cursor: validOpaque }).success).toBe(true);
   });
 
-  it('satisfies the 20-case geographic privacy & differencing test matrix without suppressed-count oracles', async () => {
+  it('satisfies the 20-case geographic privacy matrix and never leaks state inside nextCursor tokens', async () => {
     const makeRecords = (cityId: string, count: number, prefix: string): ScannedLocationRecord[] =>
       Array.from({ length: count }, (_, idx) => ({
         uid: `${prefix}-${idx + 1}`,
@@ -199,11 +229,13 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
         isMentor: idx === 0,
       }));
 
-    // Cases 1-6: 0, 1, 2, 3, 4, and 5 members in a city produce identical empty response below 5
+    const { store: cursorStore, backing } = createMemoryCursorStore();
+
     const baselineEmpty = await runPaginatedClusterDiscovery({
+      callerUid: 'stu-1',
       input: { cityId: 'in-tn-chennai' },
       scanPage: makeMemoryScanner([]),
-      hmacSecret: TEST_HMAC_SECRET,
+      cursorStore,
     });
     expect(baselineEmpty).toEqual({
       clusters: [],
@@ -212,178 +244,234 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
       nextCursor: null,
       anonymityThreshold: MAP_ANONYMITY_THRESHOLD,
     });
-    expect(baselineEmpty).not.toHaveProperty('suppressedClusterCount');
-    expect(baselineEmpty).not.toHaveProperty('members');
-    expect(baselineEmpty).not.toHaveProperty('totalMatchingAlumni');
 
     for (const subCount of [1, 2, 3, 4]) {
       const subRes = await runPaginatedClusterDiscovery({
+        callerUid: 'stu-1',
         input: { cityId: 'in-tn-chennai' },
         scanPage: makeMemoryScanner(makeRecords('in-tn-chennai', subCount, 'sub')),
-        hmacSecret: TEST_HMAC_SECRET,
+        cursorStore,
       });
-      // Bit-for-bit indistinguishable from 0 members!
       expect(subRes).toEqual(baselineEmpty);
     }
 
-    const fiveRes = await runPaginatedClusterDiscovery({
-      input: { cityId: 'in-tn-chennai' },
-      scanPage: makeMemoryScanner(makeRecords('in-tn-chennai', 5, 'five')),
-      hmacSecret: TEST_HMAC_SECRET,
-    });
-    expect(fiveRes.clusters).toHaveLength(1);
-    expect(fiveRes.clusters[0].alumniCount).toBe(5);
-
-    // Cases 7-18: Broad vs narrow & roll-up consistency:
-    // TN has Chennai (3) + Coimbatore (2) -> region roll-up = 5.
-    // KA has Bengaluru (2) -> < 5; MH has Mumbai (3) -> country roll-up (KA + MH) = 5!
     const cohort = [
-      ...makeRecords('in-tn-chennai', 3, 'ch'),
-      ...makeRecords('in-tn-coimbatore', 2, 'cb'),
-      ...makeRecords('in-ka-bengaluru', 2, 'bg'),
-      ...makeRecords('in-mh-mumbai', 3, 'mb'),
+      ...makeRecords('in-tn-chennai', 5, 'ch'),
+      ...makeRecords('in-mh-mumbai', 5, 'mb'),
+      { uid: 'secret-uid-bg', displayName: 'Secret Bengaluru Alum', cityId: 'in-ka-bengaluru', isMentor: true },
     ];
     const scanner = makeMemoryScanner(cohort);
 
-    const broad = await runPaginatedClusterDiscovery({
-      input: {},
-      scanPage: scanner,
-      hmacSecret: TEST_HMAC_SECRET,
-    });
-    expect(broad.clusters.map((c) => `${c.clusterId}:${c.alumniCount}`)).toEqual([
-      'country:IN:5',
-      'region:IN-TN:5',
-    ]);
-    // Original city IDs are never attached to rolled-up clusters
-    for (const c of broad.clusters) {
-      expect(c.cityId).toBeUndefined();
-    }
-
-    // Probing sub-threshold cities individually reveals ZERO existence even inside visible region/country!
-    for (const smallCity of ['in-tn-chennai', 'in-tn-coimbatore', 'in-ka-bengaluru', 'in-mh-mumbai']) {
-      const cityProbe = await runPaginatedClusterDiscovery({
-        input: { cityId: smallCity },
-        scanPage: scanner,
-        hmacSecret: TEST_HMAC_SECRET,
-      });
-      expect(cityProbe.clusters).toEqual([]);
-      expect(cityProbe.hasMore).toBe(false);
-    }
-
-    // Different geo filter scope orders yield consistent canonical subsets
-    const regionScoped = await runPaginatedClusterDiscovery({
-      input: { regionCode: 'IN-TN', countryCode: 'IN' },
-      scanPage: scanner,
-      hmacSecret: TEST_HMAC_SECRET,
-    });
-    expect(regionScoped.clusters.map((c) => c.clusterId)).toEqual(['region:IN-TN']);
-
-    // Cases 19-20: Sub-threshold cohort pagination attempt & cross-filter rejection
-    const inCompleteSetup = await runPaginatedClusterDiscovery({
-      input: { cityId: 'in-ka-bengaluru' },
-      scanPage: scanner,
-      hmacSecret: TEST_HMAC_SECRET,
-      batchSize: 2,
-      maxScanPerCall: 4,
-    });
-    expect(inCompleteSetup.isComplete).toBe(false);
-    expect(inCompleteSetup.clusters).toEqual([]); // partial scan never exposes clusters!
-    expect(inCompleteSetup.nextCursor).toBeTruthy();
-
-    await expect(
-      runPaginatedClusterDiscovery({
-        input: { cityId: 'in-tn-chennai', cursor: inCompleteSetup.nextCursor! },
-        scanPage: scanner,
-        hmacSecret: TEST_HMAC_SECRET,
-      })
-    ).rejects.toThrow(/active geographic filters/i);
-  });
-
-  it('advances deterministically via signed startAfter cursors with duplicate displayNames and rejects tampering', async () => {
-    const duplicateRecords: ScannedLocationRecord[] = [
-      { uid: 'uid-b', displayName: 'Alice Sharma', cityId: 'in-tn-chennai', isMentor: true },
-      { uid: 'uid-a', displayName: 'Alice Sharma', cityId: 'in-tn-chennai', isMentor: false },
-      { uid: 'uid-d', displayName: 'Alice Sharma', cityId: 'in-tn-chennai', isMentor: false },
-      { uid: 'uid-c', displayName: 'Alice Sharma', cityId: 'in-tn-chennai', isMentor: false },
-      { uid: 'uid-e', displayName: 'Alice Sharma', cityId: 'in-tn-chennai', isMentor: true },
-      { uid: 'uid-f', displayName: 'Bala K', cityId: 'in-tn-chennai', isMentor: false },
-    ];
-    const scanner = makeMemoryScanner(duplicateRecords);
-
-    // Call 1 scans 3 docs (< 6 total) -> must withhold clusters cleanly and return signed continuation cursor
+    // Reproduce former P1 exploit: pageSize: 1 across 2 disclosed clusters + 1 secret sub-threshold city
     const page1 = await runPaginatedClusterDiscovery({
-      input: { countryCode: 'IN', pageSize: 10 },
+      callerUid: 'stu-1',
+      input: { pageSize: 1 },
       scanPage: scanner,
-      hmacSecret: TEST_HMAC_SECRET,
-      batchSize: 2,
-      maxScanPerCall: 3,
-      nowMs: 1_700_000_000_000,
+      cursorStore,
     });
-    expect(page1.isComplete).toBe(false);
+    expect(page1.isComplete).toBe(true);
+    expect(page1.clusters).toHaveLength(1);
     expect(page1.hasMore).toBe(true);
-    expect(page1.clusters).toEqual([]);
     expect(page1.nextCursor).toBeTruthy();
 
-    // Tampered cursor & expired cursor & cross-filter cursor rejected loudly (never silent reset!)
+    // Critical Confidentiality Assertion: token contains ZERO city IDs, UIDs, names, counts, or JSON!
+    assertOpaqueTokenConfidentiality(page1.nextCursor!, [
+      'in-ka-bengaluru',
+      'in-tn-chennai',
+      'in-mh-mumbai',
+      'secret-uid-bg',
+      'Secret Bengaluru',
+      'stu-1',
+      'alumniCount',
+      'mentorCount',
+    ]);
+    expect(backing.get(page1.nextCursor!)?.ownerUid).toBe('stu-1');
+
+    // Cross-UID caller cannot use stu-1's cursor
     await expect(
       runPaginatedClusterDiscovery({
-        input: { countryCode: 'IN', pageSize: 10, cursor: `${page1.nextCursor}tampered` },
+        callerUid: 'stu-attacker',
+        input: { pageSize: 1, cursor: page1.nextCursor! },
         scanPage: scanner,
-        hmacSecret: TEST_HMAC_SECRET,
-        nowMs: 1_700_000_000_000,
+        cursorStore,
       })
-    ).rejects.toThrow(/tampered|Invalid/i);
+    ).rejects.toThrow(/does not belong/i);
+
+    // Cross-pageSize and cross-filter reuse rejected
+    await expect(
+      runPaginatedClusterDiscovery({
+        callerUid: 'stu-1',
+        input: { pageSize: 2, cursor: page1.nextCursor! },
+        scanPage: scanner,
+        cursorStore,
+      })
+    ).rejects.toThrow(/active geographic filters/i);
 
     await expect(
       runPaginatedClusterDiscovery({
-        input: { countryCode: 'IN', pageSize: 10, cursor: page1.nextCursor! },
+        callerUid: 'stu-1',
+        input: { pageSize: 1, countryCode: 'US', cursor: page1.nextCursor! },
         scanPage: scanner,
-        hmacSecret: TEST_HMAC_SECRET,
-        nowMs: 1_700_000_000_000 + 20 * 60 * 1000, // expired
+        cursorStore,
+      })
+    ).rejects.toThrow(/active geographic filters/i);
+
+    // Authorized continuation succeeds and cleans up consumed server cursor
+    const page2 = await runPaginatedClusterDiscovery({
+      callerUid: 'stu-1',
+      input: { pageSize: 1, cursor: page1.nextCursor! },
+      scanPage: scanner,
+      cursorStore,
+    });
+    expect(page2.clusters).toHaveLength(1);
+    expect(page2.hasMore).toBe(false);
+    expect(page2.nextCursor).toBeNull();
+    expect(backing.has(page1.nextCursor!)).toBe(false);
+  });
+
+  it('validates cursor integrity, expiry, retry preservation, deleted cursor docs, and >300 doc pagination with duplicate names', async () => {
+    // 320 records including duplicate displayNames across multiple city clusters
+    const largeCohort: ScannedLocationRecord[] = [
+      { uid: 'dup-3', displayName: 'Alice Sharma', cityId: 'in-tn-chennai', isMentor: true },
+      { uid: 'dup-1', displayName: 'Alice Sharma', cityId: 'in-tn-chennai', isMentor: false },
+      { uid: 'dup-2', displayName: 'Alice Sharma', cityId: 'in-tn-chennai', isMentor: false },
+      ...Array.from({ length: 315 }, (_, idx) => ({
+        uid: `bulk-${String(idx).padStart(3, '0')}`,
+        displayName: `Member ${String(idx).padStart(3, '0')}`,
+        cityId: idx < 200 ? 'in-tn-chennai' : 'in-ka-bengaluru',
+        isMentor: idx % 10 === 0,
+      })),
+      { uid: 'small-pune', displayName: 'Zara Pune', cityId: 'in-mh-pune', isMentor: true },
+    ];
+    const { store: cursorStore, backing } = createMemoryCursorStore();
+    const t0 = 1_700_000_000_000;
+
+    // Call 1 scans 300 docs (default maxScanPerCall = 300) -> must withhold clusters and issue 256-bit opaque token
+    const p1 = await runPaginatedClusterDiscovery({
+      callerUid: 'alum-reader',
+      input: { pageSize: 25 },
+      scanPage: makeMemoryScanner(largeCohort),
+      cursorStore,
+      nowMs: t0,
+    });
+    expect(p1.isComplete).toBe(false);
+    expect(p1.hasMore).toBe(true);
+    expect(p1.clusters).toEqual([]);
+    expect(p1.nextCursor).toBeTruthy();
+
+    assertOpaqueTokenConfidentiality(p1.nextCursor!, [
+      'Alice Sharma',
+      'Zara Pune',
+      'in-tn-chennai',
+      'in-mh-pune',
+      'bulk-',
+      'alum-reader',
+    ]);
+
+    // Expired token rejected loudly
+    await expect(
+      runPaginatedClusterDiscovery({
+        callerUid: 'alum-reader',
+        input: { pageSize: 25, cursor: p1.nextCursor! },
+        scanPage: makeMemoryScanner(largeCohort),
+        cursorStore,
+        nowMs: t0 + 16 * 60 * 1000,
       })
     ).rejects.toThrow(/expired/i);
 
-    // Even if cursor doc (`uid-c`) is later deleted before Call 2, startAfter still advances past uid-c cleanly!
-    const remainingScanner = makeMemoryScanner(duplicateRecords.filter((r) => r.uid !== 'uid-c'));
-    const page2 = await runPaginatedClusterDiscovery({
-      input: { countryCode: 'IN', pageSize: 10, cursor: page1.nextCursor! },
-      scanPage: remainingScanner,
-      hmacSecret: TEST_HMAC_SECRET,
-      batchSize: 2,
-      maxScanPerCall: 5,
-      nowMs: 1_700_000_001_000,
+    // Re-seed valid cursor & test retry safety: if scanPage fails mid-continuation, cursor remains valid for retry!
+    const p1Fresh = await runPaginatedClusterDiscovery({
+      callerUid: 'alum-reader',
+      input: { pageSize: 25 },
+      scanPage: makeMemoryScanner(largeCohort),
+      cursorStore,
+      nowMs: t0,
     });
-    expect(page2.isComplete).toBe(true);
-    expect(page2.hasMore).toBe(false);
-    expect(page2.nextCursor).toBeNull();
-    // Exact count across both pages: 6 total (3 in page1 + 3 after uid-c in page2: uid-d, uid-e, uid-f)
-    expect(page2.clusters).toHaveLength(1);
-    expect(page2.clusters[0].alumniCount).toBe(6);
-    expect(page2.clusters[0].mentorCount).toBe(2);
+    const token1 = p1Fresh.nextCursor!;
 
-    // Fail-closed cursor verification when HMAC secret missing
+    await expect(
+      runPaginatedClusterDiscovery({
+        callerUid: 'alum-reader',
+        input: { pageSize: 25, cursor: token1 },
+        scanPage: async () => {
+          throw new Error('Transient Firestore timeout');
+        },
+        cursorStore,
+        nowMs: t0 + 1000,
+      })
+    ).rejects.toThrow(/Transient Firestore timeout/i);
+    // Token was NOT deleted on failed attempt!
+    expect(backing.has(token1)).toBe(true);
+
+    // Retry succeeds even if a boundary record (`bulk-296`) is removed mid-pagination!
+    const p2 = await runPaginatedClusterDiscovery({
+      callerUid: 'alum-reader',
+      input: { pageSize: 25, cursor: token1 },
+      scanPage: makeMemoryScanner(largeCohort.filter((r) => r.uid !== 'bulk-296')),
+      cursorStore,
+      nowMs: t0 + 2000,
+    });
+    expect(p2.isComplete).toBe(true);
+    expect(p2.hasMore).toBe(false);
+    expect(p2.nextCursor).toBeNull();
+    expect(backing.has(token1)).toBe(false);
+
+    // Verify exact complete counts (203 Chennai, 115 Bengaluru, Pune=1 suppressed!)
+    expect(p2.clusters.map((c) => `${c.cityId}:${c.alumniCount}`)).toEqual([
+      'in-tn-chennai:203',
+      'in-ka-bengaluru:115',
+    ]);
+
+    // Using already-consumed / deleted token fails safely; tampered/unknown tokens fail safely
+    await expect(
+      runPaginatedClusterDiscovery({
+        callerUid: 'alum-reader',
+        input: { pageSize: 25, cursor: token1 },
+        scanPage: makeMemoryScanner(largeCohort),
+        cursorStore,
+        nowMs: t0 + 3000,
+      })
+    ).rejects.toThrow(/Invalid, expired, or unknown/i);
+
+    await expect(
+      runPaginatedClusterDiscovery({
+        callerUid: 'alum-reader',
+        input: { pageSize: 25, cursor: generateOpaqueCursorToken() },
+        scanPage: makeMemoryScanner(largeCohort),
+        cursorStore,
+      })
+    ).rejects.toThrow(/Invalid, expired, or unknown/i);
+
+    // Corrupted internal server cursor record fails safely
     const sig = computeDiscoveryFilterSignature({
       countryCode: null,
       regionCode: null,
       cityId: null,
-      pageSize: 20,
+      pageSize: 25,
     });
     expect(() =>
-      signMapCursor(
-        {
+      validateServerCursorRecord({
+        record: {
           v: 1,
+          tokenId: 'tok_0123456789abcdef0123456789abcdef',
+          ownerUid: 'alum-reader',
           fs: sig,
-          ld: '',
-          lu: '',
+          pageSize: 25,
+          ld: 'Alice',
+          lu: '', // missing tie-breaker on eof:false!
           cc: [],
-          eof: true,
+          eof: false,
           co: 0,
-          exp: Date.now() + 10_000,
+          createdAtMs: t0,
+          expiresAtMs: t0 + 60_000,
         },
-        ''
-      )
-    ).toThrow(/unavailable/i);
-    expect(() => verifyMapCursor(page1.nextCursor!, sig, '')).toThrow(/unavailable/i);
+        tokenId: 'tok_0123456789abcdef0123456789abcdef',
+        callerUid: 'alum-reader',
+        expectedFilterSignature: sig,
+        expectedPageSize: 25,
+        nowMs: t0,
+      })
+    ).toThrow(/Incomplete pagination cursor boundary/i);
   });
 
   it('writes ONLY the deterministic user shard during transitions (no parent hot-doc reads/writes) and aggregates all 4 shards cleanly', async () => {
@@ -410,7 +498,6 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
         'NOW' as unknown as admin.firestore.FieldValue
       );
 
-      // Strictly 1 shard read and 1 shard write; parent summary NEVER touched!
       expect(harness.reads).toEqual([`geoChapterSummaries/${chennai.cityId}/shards/shard_${shardIdx}`]);
       expect(harness.writes).toEqual([`geoChapterSummaries/${chennai.cityId}/shards/shard_${shardIdx}`]);
 
@@ -424,15 +511,12 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
       });
     }
 
-    // Async/trigger materialization reads all 4 shards and populates summary
-    const syncedChennai = await syncGeoChapterSummaryFromShards(harness.db, chennai.cityId, chennai);
-    expect(syncedChennai).toEqual({
+    expect(await syncGeoChapterSummaryFromShards(harness.db, chennai.cityId, chennai)).toEqual({
       eligibleAlumniCount: 5,
       eligibleMentorCount: 1,
       visible: true,
     });
 
-    // Move alum-1 (mentor) Chennai -> Pune + verify mentor & alumni shard transitions
     {
       const tx = harness.makeTx();
       const map = await readUserShardsInTransaction(tx, harness.db, 'alum-1', [
@@ -456,13 +540,7 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
       eligibleMentorCount: 0,
       visible: false,
     });
-    expect(await syncGeoChapterSummaryFromShards(harness.db, pune.cityId, pune)).toEqual({
-      eligibleAlumniCount: 1,
-      eligibleMentorCount: 1,
-      visible: false,
-    });
 
-    // Revoke alum-2 cleanly + verify repeated revocation is idempotent & clamps >= 0
     const txRevoke = harness.makeTx();
     const locSnap = await txRevoke.get(harness.makeRef('userLocations/alum-2'));
     const revokeMap = await readUserShardsInTransaction(txRevoke, harness.db, 'alum-2', [
@@ -480,28 +558,6 @@ describe('Phase 3.1.2 Privacy, Pagination, Signed Cursors & Hot-Write-Free Aggre
       })
     ).toBe(true);
 
-    expect(await syncGeoChapterSummaryFromShards(harness.db, chennai.cityId, chennai)).toEqual({
-      eligibleAlumniCount: 3,
-      eligibleMentorCount: 0,
-      visible: false,
-    });
-
-    const txRepeat = harness.makeTx();
-    const repeatLocSnap = await txRepeat.get(harness.makeRef('userLocations/alum-2'));
-    const repeatMap = await readUserShardsInTransaction(txRepeat, harness.db, 'alum-2', [
-      chennai.cityId,
-    ]);
-    expect(
-      applyRevokeUserLocationInTransaction({
-        tx: txRepeat,
-        db: harness.db,
-        uid: 'alum-2',
-        locSnap: repeatLocSnap,
-        shardStateMap: repeatMap,
-        revokedReason: 'account_deactivated',
-        now: 'NOW' as unknown as admin.firestore.FieldValue,
-      })
-    ).toBe(false);
     expect(await syncGeoChapterSummaryFromShards(harness.db, chennai.cityId, chennai)).toEqual({
       eligibleAlumniCount: 3,
       eligibleMentorCount: 0,

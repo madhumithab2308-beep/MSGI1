@@ -1,4 +1,4 @@
-name: MSGI One CI
+name: MSGI One Android & Backend CI
 
 on:
   push:
@@ -15,9 +15,57 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  verify-backend:
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm --prefix backend ci
+
+      - name: Typecheck backend
+        run: npm --prefix backend run typecheck
+
+      - name: Build backend
+        run: npm --prefix backend run build
+
+      - name: Run backend unit tests
+        run: npm --prefix backend test
+
+  verify-mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Typecheck mobile and shared modules
+        run: npm --prefix mobile exec tsc -- --noEmit
+
+      - name: Validate Expo configuration
+        env:
+          EXPO_NO_TELEMETRY: "1"
+        run: npx --prefix mobile expo config --type public
+
+  verify-shared-and-firebase:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -37,28 +85,22 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Install root dependencies
+      - name: Install root test dependencies
         run: npm ci
 
       - name: Install Cloud Functions dependencies
         run: npm --prefix functions ci
 
-      - name: Lint frontend sources
-        run: npm run lint
-
-      - name: Typecheck frontend
+      - name: Typecheck shared modules
         run: npm run typecheck
 
       - name: Typecheck Cloud Functions
         run: npm --prefix functions run typecheck
 
-      - name: Build frontend bundle
-        run: npm run build
-
       - name: Build Cloud Functions bundle
         run: npm run functions:build
 
-      - name: Run unit tests
+      - name: Run shared and backend unit tests
         run: npm test
 
       - name: Run Firestore & Storage Security Rules tests

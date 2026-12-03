@@ -26,7 +26,7 @@ const CALLABLE_OPTIONS: CallableOptions = {
   enforceAppCheck: !IS_EMULATOR,
 };
 
-export const SUPPORTED_PHASE_3_0_REPORT_TARGETS = ['profile'] as const;
+export const SUPPORTED_PHASE_3_0_REPORT_TARGETS = ['profile', 'career_job'] as const;
 
 function parseOrThrow<T>(
   schema: {
@@ -67,31 +67,73 @@ export const reportContent = onCall(CALLABLE_OPTIONS, async (request) => {
   const lockRef = db.collection('contentReportLocks').doc(lockId);
 
   await db.runTransaction(async (tx) => {
-    const [reporterSnapshot, targetSnapshot, lockSnap] = await Promise.all([
+    const [reporterSnapshot, lockSnap, targetDocSnap] = await Promise.all([
       resolveVerifiedPublicSnapshot(db, caller.uid, { requireActiveProfile: false }, tx),
-      resolveVerifiedPublicSnapshot(db, input.targetId, { requireActiveProfile: true }, tx),
       tx.get(lockRef),
+      input.targetType === 'career_job'
+        ? tx.get(db.collection('careerJobs').doc(input.targetId))
+        : Promise.resolve(null),
     ]);
 
     if (lockSnap.exists && lockSnap.data()?.status === 'open') {
       throw new HttpsError(
         'already-exists',
-        'You already have an open report pending review for this member.'
+        input.targetType === 'career_job'
+          ? 'You already have an open report pending review for this job listing.'
+          : 'You already have an open report pending review for this member.'
       );
     }
 
     const now = FieldValue.serverTimestamp();
-    const evidenceSnapshot = {
-      targetType: input.targetType,
-      targetUid: targetSnapshot.uid,
-      displayName: targetSnapshot.displayName,
-      role: targetSnapshot.role,
-      branchCode: targetSnapshot.branchCode,
-      departmentId: targetSnapshot.departmentId,
-      headline: targetSnapshot.headline,
-      company: targetSnapshot.company,
-      profileActive: targetSnapshot.profileActive,
-    };
+    let targetOwnerUid = '';
+    let evidenceSnapshot: Record<string, unknown>;
+
+    if (input.targetType === 'career_job') {
+      if (!targetDocSnap || !targetDocSnap.exists) {
+        throw new HttpsError('not-found', 'Reported job listing was not found.');
+      }
+      const jobData = targetDocSnap.data()!;
+      const jobPublisherUid = String(jobData.publisherUid || '');
+      if (!jobPublisherUid) {
+        throw new HttpsError('failed-precondition', 'Job listing owner metadata is invalid.');
+      }
+      if (jobPublisherUid === caller.uid) {
+        throw new HttpsError('invalid-argument', 'You cannot report your own job listing.');
+      }
+      if (jobData.status === 'draft' && caller.role !== 'admin') {
+        throw new HttpsError('permission-denied', 'Cannot report an unpublished draft job.');
+      }
+      targetOwnerUid = jobPublisherUid;
+      evidenceSnapshot = {
+        targetType: 'career_job',
+        jobId: input.targetId,
+        title: String(jobData.title || ''),
+        companyName: String(jobData.companyName || ''),
+        status: String(jobData.status || ''),
+        moderationStatus: String(jobData.moderationStatus || 'active'),
+        publisherUid: jobPublisherUid,
+        publisherName: String(jobData.publisherSnapshot?.displayName || ''),
+      };
+    } else {
+      const targetSnapshot = await resolveVerifiedPublicSnapshot(
+        db,
+        input.targetId,
+        { requireActiveProfile: true },
+        tx
+      );
+      targetOwnerUid = targetSnapshot.uid;
+      evidenceSnapshot = {
+        targetType: input.targetType,
+        targetUid: targetSnapshot.uid,
+        displayName: targetSnapshot.displayName,
+        role: targetSnapshot.role,
+        branchCode: targetSnapshot.branchCode,
+        departmentId: targetSnapshot.departmentId,
+        headline: targetSnapshot.headline,
+        company: targetSnapshot.company,
+        profileActive: targetSnapshot.profileActive,
+      };
+    }
 
     tx.set(reportRef, {
       reportId: reportRef.id,
@@ -104,7 +146,7 @@ export const reportContent = onCall(CALLABLE_OPTIONS, async (request) => {
       },
       targetType: input.targetType,
       targetId: input.targetId,
-      targetOwnerUid: targetSnapshot.uid,
+      targetOwnerUid,
       reason: input.reason,
       details: input.details,
       evidenceSnapshot,
@@ -184,7 +226,17 @@ export const resolveContentReport = onCall(CALLABLE_OPTIONS, async (request) => 
     const lockRef = db
       .collection('contentReportLocks')
       .doc(buildReportLockId(reporterUid, targetType, targetId));
-    const lockSnap = await tx.get(lockRef);
+    const careerJobRef =
+      targetType === 'career_job' &&
+      input.decision === 'acknowledge' &&
+      input.careerAction &&
+      input.careerAction !== 'none'
+        ? db.collection('careerJobs').doc(targetId)
+        : null;
+    const [lockSnap, careerJobSnap] = await Promise.all([
+      tx.get(lockRef),
+      careerJobRef ? tx.get(careerJobRef) : Promise.resolve(null),
+    ]);
 
     const now = FieldValue.serverTimestamp();
 
@@ -196,6 +248,32 @@ export const resolveContentReport = onCall(CALLABLE_OPTIONS, async (request) => 
       resolvedAt: now,
       updatedAt: now,
     });
+
+    if (careerJobRef && careerJobSnap?.exists && input.careerAction) {
+      const jobData = careerJobSnap.data()!;
+      const jobStatus = String(jobData.status || 'draft');
+      const jobPatch: Record<string, unknown> = {
+        moderationReason: input.resolutionNote,
+        moderatedByUid: adminCaller.uid,
+        moderatedAt: now,
+        updatedAt: now,
+      };
+      if (input.careerAction === 'flag_job') {
+        jobPatch.moderationStatus = 'flagged';
+      } else if (input.careerAction === 'close_job') {
+        if (jobStatus !== 'archived') {
+          jobPatch.status = 'closed';
+          jobPatch.closedAt = now;
+        }
+      } else if (input.careerAction === 'restrict_job') {
+        jobPatch.moderationStatus = 'restricted';
+        if (jobStatus !== 'archived') {
+          jobPatch.status = 'closed';
+          jobPatch.closedAt = now;
+        }
+      }
+      tx.update(careerJobRef, jobPatch);
+    }
 
     if (lockSnap.exists && lockSnap.data()?.activeReportId === input.reportId) {
       tx.update(lockRef, {

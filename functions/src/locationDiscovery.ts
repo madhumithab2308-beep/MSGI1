@@ -1,13 +1,11 @@
 import * as admin from 'firebase-admin';
-import { FieldPath, FieldValue } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { CallableOptions, HttpsError, onCall } from 'firebase-functions/v2/https';
 import {
-  MAP_CURSOR_HMAC_SECRET,
   assertAdmin,
   assertVerifiedMemberCaller,
   buildAuditLogPayload,
-  getMapCursorHmacSecret,
 } from './helpers';
 import { enforceRateLimit } from './rateLimit';
 import {
@@ -29,6 +27,7 @@ import {
   resolveCatalogLocation,
 } from './shared/locationCatalog';
 import { runPaginatedClusterDiscovery } from './shared/locationDiscoveryCore';
+import { DiscoveryCursorStore, OpaqueMapCursorRecord } from './shared/mapCursor';
 import { sanitizeSnapshotHttpsUrl } from './shared/snapshots';
 import {
   disableAlumniLocationSharingSchema,
@@ -536,60 +535,74 @@ export const disableAlumniLocationSharing = onCall(CALLABLE_OPTIONS, async (requ
  * Privacy-first geographic cluster discovery.
  * Returns only sufficiently large anonymized geographic aggregates (>= 5), omits member
  * identities and suppressed-cluster counts, restricts unsafe secondary attribute filters,
- * and paginates via HMAC-signed, filter-bound Firestore `startAfter` cursors.
+ * and paginates via random 256-bit opaque cursors backed by server-only `mapDiscoveryCursors`.
  */
-export const getAlumniMapDiscovery = onCall(
-  {
-    ...CALLABLE_OPTIONS,
-    secrets: [MAP_CURSOR_HMAC_SECRET],
-  },
-  async (request) => {
-    const caller = await assertVerifiedMemberCaller(request, db);
-    const filters = parseOrThrow(getAlumniMapDiscoverySchema, request.data ?? {});
-    const hmacSecret = getMapCursorHmacSecret();
+export const getAlumniMapDiscovery = onCall(CALLABLE_OPTIONS, async (request) => {
+  const caller = await assertVerifiedMemberCaller(request, db);
+  const filters = parseOrThrow(getAlumniMapDiscoverySchema, request.data ?? {});
 
-    await enforceRateLimit(db, caller.uid, 'getAlumniMapDiscovery');
+  await enforceRateLimit(db, caller.uid, 'getAlumniMapDiscovery');
 
-    let myLocation: ReturnType<typeof formatOwnerLocationSettings> | null = null;
-    if (filters.includeMyLocation && caller.role === 'alumni') {
-      const myLocSnap = await db.collection('userLocations').doc(caller.uid).get();
-      myLocation = formatOwnerLocationSettings(myLocSnap.exists ? myLocSnap.data() : undefined);
-    }
-
-    const discoveryResult = await runPaginatedClusterDiscovery({
-      input: filters,
-      hmacSecret,
-      scanPage: async ({ startAfter, limit }) => {
-        let q: FirebaseFirestore.Query = db
-          .collection('userLocations')
-          .where('eligible', '==', true)
-          .where('sharingEnabled', '==', true)
-          .orderBy('displayName', 'asc')
-          .orderBy(FieldPath.documentId(), 'asc');
-
-        if (startAfter) {
-          q = q.startAfter(startAfter.displayName, startAfter.uid);
-        }
-
-        const snap = await q.limit(limit).get();
-        return snap.docs.map((docSnap) => {
-          const data = docSnap.data();
-          return {
-            uid: docSnap.id,
-            displayName: String(data.displayName || ''),
-            cityId: typeof data.cityId === 'string' ? data.cityId : '',
-            isMentor: data.isMentor === true,
-          };
-        });
-      },
-    });
-
-    return {
-      myLocation,
-      ...discoveryResult,
-    };
+  let myLocation: ReturnType<typeof formatOwnerLocationSettings> | null = null;
+  if (filters.includeMyLocation && caller.role === 'alumni') {
+    const myLocSnap = await db.collection('userLocations').doc(caller.uid).get();
+    myLocation = formatOwnerLocationSettings(myLocSnap.exists ? myLocSnap.data() : undefined);
   }
-);
+
+  const cursorStore: DiscoveryCursorStore = {
+    get: async (tokenId) => {
+      const snap = await db.collection('mapDiscoveryCursors').doc(tokenId).get();
+      if (!snap.exists) return null;
+      return snap.data() as OpaqueMapCursorRecord;
+    },
+    save: async (record) => {
+      await db
+        .collection('mapDiscoveryCursors')
+        .doc(record.tokenId)
+        .set({
+          ...record,
+          expireAt: Timestamp.fromMillis(record.expiresAtMs),
+        });
+    },
+    delete: async (tokenId) => {
+      await db.collection('mapDiscoveryCursors').doc(tokenId).delete();
+    },
+  };
+
+  const discoveryResult = await runPaginatedClusterDiscovery({
+    callerUid: caller.uid,
+    input: filters,
+    cursorStore,
+    scanPage: async ({ startAfter, limit }) => {
+      let q: FirebaseFirestore.Query = db
+        .collection('userLocations')
+        .where('eligible', '==', true)
+        .where('sharingEnabled', '==', true)
+        .orderBy('displayName', 'asc')
+        .orderBy(FieldPath.documentId(), 'asc');
+
+      if (startAfter) {
+        q = q.startAfter(startAfter.displayName, startAfter.uid);
+      }
+
+      const snap = await q.limit(limit).get();
+      return snap.docs.map((docSnap) => {
+        const data = docSnap.data();
+        return {
+          uid: docSnap.id,
+          displayName: String(data.displayName || ''),
+          cityId: typeof data.cityId === 'string' ? data.cityId : '',
+          isMentor: data.isMentor === true,
+        };
+      });
+    },
+  });
+
+  return {
+    myLocation,
+    ...discoveryResult,
+  };
+});
 
 /**
  * Synchronizes active alumni public discovery metadata and mentor-shard counts into

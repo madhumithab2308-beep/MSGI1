@@ -398,6 +398,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Server-only opaque geographic discovery continuation cursors (never client-readable or writable).
+    match /mapDiscoveryCursors/{cursorId} {
+      allow read, write: if false;
+    }
+
     // Anonymized city/region summaries: readable only by verified active members once threshold (>= 5) is met.
     match /geoChapterSummaries/{summaryId} {
       allow read: if isVerifiedMember()
@@ -408,6 +413,105 @@ service cloud.firestore {
       match /shards/{shardId} {
         allow read, write: if false;
       }
+    }
+
+    // Phase 3.2 Careers: job listings (server-authored via Cloud Functions; private contact isolated in subcollection).
+    match /careerJobs/{jobId} {
+      allow read: if isAdmin()
+        || (
+          isVerifiedMember()
+          && resource != null
+          && (
+            (resource.data.status == 'published' && resource.data.moderationStatus == 'active')
+            || resource.data.publisherUid == request.auth.uid
+          )
+        );
+      allow write: if false;
+
+      match /private/{docId} {
+        allow read: if isAdmin()
+          || (
+            isVerifiedMember()
+            && get(/databases/$(database)/documents/careerJobs/$(jobId)).data.publisherUid == request.auth.uid
+          );
+        allow write: if false;
+      }
+    }
+
+    // Phase 3.2 Careers: private applications (applicant & owning job publisher or admin only; review notes & history isolated).
+    match /careerApplications/{applicationId} {
+      allow read: if isAdmin()
+        || (
+          isVerifiedMember()
+          && resource != null
+          && (
+            resource.data.applicantUid == request.auth.uid
+            || resource.data.publisherUid == request.auth.uid
+          )
+        );
+      allow write: if false;
+
+      match /private/{docId} {
+        allow read: if isAdmin()
+          || (
+            isVerifiedMember()
+            && get(/databases/$(database)/documents/careerApplications/$(applicationId)).data.publisherUid == request.auth.uid
+          );
+        allow write: if false;
+      }
+
+      match /statusHistory/{historyId} {
+        allow read: if isAdmin()
+          || (
+            isVerifiedMember()
+            && (
+              get(/databases/$(database)/documents/careerApplications/$(applicationId)).data.applicantUid == request.auth.uid
+              || get(/databases/$(database)/documents/careerApplications/$(applicationId)).data.publisherUid == request.auth.uid
+            )
+          );
+        allow write: if false;
+      }
+    }
+
+    // Server-only transactional duplicate-application locks.
+    match /careerApplicationLocks/{lockId} {
+      allow read, write: if false;
+    }
+
+    // Owner-scoped saved job bookmarks for verified active members.
+    match /careerSavedJobs/{savedId} {
+      allow read: if isVerifiedMember()
+        && resource != null
+        && resource.data.uid == request.auth.uid;
+      allow create: if isVerifiedMember()
+        && request.resource.data.keys().hasOnly([
+          'savedId',
+          'uid',
+          'jobId',
+          'titleSnapshot',
+          'companyNameSnapshot',
+          'locationSnapshot',
+          'workMode',
+          'employmentType',
+          'savedAt'
+        ])
+        && request.resource.data.savedId == savedId
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.jobId is string
+        && savedId == request.auth.uid + '_' + request.resource.data.jobId
+        && request.resource.data.titleSnapshot is string
+        && request.resource.data.companyNameSnapshot is string
+        && request.resource.data.locationSnapshot is string
+        && request.resource.data.workMode in ['onsite', 'remote', 'hybrid']
+        && request.resource.data.employmentType in ['full_time', 'part_time', 'contract']
+        && request.resource.data.savedAt == request.time
+        && exists(/databases/$(database)/documents/careerJobs/$(request.resource.data.jobId))
+        && get(/databases/$(database)/documents/careerJobs/$(request.resource.data.jobId)).data.status == 'published'
+        && get(/databases/$(database)/documents/careerJobs/$(request.resource.data.jobId)).data.moderationStatus == 'active';
+      allow update: if false;
+      allow delete: if isVerifiedMember()
+        && resource != null
+        && resource.data.uid == request.auth.uid;
     }
 
     // Default-deny for all other paths until subsequent phases implement them.

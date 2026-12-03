@@ -1359,3 +1359,14 @@ export {
   syncGeoChapterSummaryOnShardWrite,
   reconcileGeoChapterSummaries,
 } from './locationDiscovery';
+
+export {
+  createCareerJob,
+  updateCareerJob,
+  transitionCareerJobStatus,
+  submitCareerApplication,
+  withdrawCareerApplication,
+  updateCareerApplicationStatus,
+  getCareerApplicationResumeAccess,
+  moderateCareerJob,
+} from './careers';

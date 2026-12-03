@@ -7,7 +7,6 @@ import { deleteValidatedStorageObject, CleanupStorageObjectResult } from './shar
 
 export const INITIAL_ADMIN_BOOTSTRAP_SECRET = defineSecret('INITIAL_ADMIN_BOOTSTRAP_SECRET');
 export const ROSTER_HASH_PEPPER = defineSecret('ROSTER_HASH_PEPPER');
-export const MAP_CURSOR_HMAC_SECRET = defineSecret('MAP_CURSOR_HMAC_SECRET');
 
 export type UserRole = 'student' | 'alumni' | 'admin';
 export type VerificationStatus = 'pending' | 'verified' | 'rejected';
@@ -75,23 +74,6 @@ export function getBootstrapSecret(): string {
     throw new HttpsError(
       'failed-precondition',
       'Initial admin bootstrap secret is not configured on the server.'
-    );
-  }
-  return secret;
-}
-
-/**
- * Retrieves the Secret Manager-backed cursor HMAC signing secret.
- * Fails closed when unavailable so pagination cursors are never signed with a fallback key.
- */
-export function getMapCursorHmacSecret(explicitSecret?: string): string {
-  const secret = (
-    explicitSecret ?? readSecretOrEnv(MAP_CURSOR_HMAC_SECRET, 'MAP_CURSOR_HMAC_SECRET')
-  ).trim();
-  if (!secret) {
-    throw new HttpsError(
-      'failed-precondition',
-      'Server map cursor configuration is unavailable.'
     );
   }
   return secret;

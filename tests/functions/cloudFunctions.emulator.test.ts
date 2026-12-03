@@ -2177,6 +2177,151 @@ describe('Phase 3.1 Alumni Map & Privacy-First Geographic Discovery (Emulator)',
     )({ cityId: 'in-mh-pune' });
     expect(blrProbe).toEqual(zeroProbe);
 
+    // Phase 3.1.3 Opaque Server-Side Cursor Security & >300 Document Pagination (Emulator):
+    // Seed 305 alumni in Berlin so Chennai(5)+Berlin(305)+Bengaluru(1) triggers multi-page scan (>300 docs)
+    const bulkUids: string[] = [];
+    const batch = adminDb.batch();
+    for (let idx = 0; idx < 305; idx += 1) {
+      const bulkUid = `map-bulk-${String(idx).padStart(3, '0')}`;
+      bulkUids.push(bulkUid);
+      batch.set(adminDb.collection('userLocations').doc(bulkUid), {
+        uid: bulkUid,
+        eligible: true,
+        sharingEnabled: true,
+        countedInSummary: false,
+        countryCode: 'DE',
+        regionCode: 'DE-BE',
+        cityId: 'de-be-berlin',
+        displayName: idx < 5 ? 'Duplicate Name Test' : `Bulk Alumnus ${String(idx).padStart(3, '0')}`,
+        isMentor: idx === 0,
+      });
+    }
+    await batch.commit();
+
+    const scanPage1 = await httpsCallable<
+      unknown,
+      {
+        clusters: unknown[];
+        isComplete: boolean;
+        hasMore: boolean;
+        nextCursor: string | null;
+      }
+    >(stuClient.functions, 'getAlumniMapDiscovery')({ pageSize: 1 });
+    expect(scanPage1.data.isComplete).toBe(false);
+    expect(scanPage1.data.clusters).toEqual([]);
+    expect(scanPage1.data.hasMore).toBe(true);
+    expect(scanPage1.data.nextCursor).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    // Decode opaque cursor bytes & verify ZERO leakage of cityId, UIDs, names, counts, or JSON
+    const tokenBytesUtf8 = Buffer.from(
+      scanPage1.data.nextCursor!.replace(/-/g, '+').replace(/_/g, '/'),
+      'base64'
+    ).toString('utf8');
+    expect(() => JSON.parse(tokenBytesUtf8)).toThrow();
+    for (const secretText of [
+      'in-ka-bengaluru',
+      'in-tn-chennai',
+      'de-be-berlin',
+      'Duplicate Name Test',
+      'map-stu',
+      'alumniCount',
+    ]) {
+      expect(scanPage1.data.nextCursor).not.toContain(secretText);
+      expect(tokenBytesUtf8).not.toContain(secretText);
+    }
+
+    // Authorization checks: different UID cannot reuse cursor; mismatched filter/pageSize/unknown/malformed rejected
+    await expectCallableErrorCode(
+      httpsCallable(aClients[0].functions, 'getAlumniMapDiscovery')({
+        pageSize: 1,
+        cursor: scanPage1.data.nextCursor,
+      }),
+      ['permission-denied']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'getAlumniMapDiscovery')({
+        pageSize: 2,
+        cursor: scanPage1.data.nextCursor,
+      }),
+      ['invalid-argument']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'getAlumniMapDiscovery')({
+        pageSize: 1,
+        countryCode: 'DE',
+        cursor: scanPage1.data.nextCursor,
+      }),
+      ['invalid-argument']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'getAlumniMapDiscovery')({
+        pageSize: 1,
+        cursor: 'unknownOpaqueCursorToken0123456789abcdef0123',
+      }),
+      ['invalid-argument']
+    );
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'getAlumniMapDiscovery')({
+        pageSize: 1,
+        cursor: 'eyJ2IjoxfQ.abcdef0123456789abcdef',
+      }),
+      ['invalid-argument']
+    );
+
+    // Valid continuation scans remaining docs cleanly -> returns first cluster page (isComplete: true) + deletes consumed cursor
+    const scanPage2 = await httpsCallable<
+      unknown,
+      {
+        clusters: Array<{ cityId?: string; alumniCount: number }>;
+        isComplete: boolean;
+        hasMore: boolean;
+        nextCursor: string | null;
+      }
+    >(stuClient.functions, 'getAlumniMapDiscovery')({
+      pageSize: 1,
+      cursor: scanPage1.data.nextCursor,
+    });
+    expect(scanPage2.data.isComplete).toBe(true);
+    expect(scanPage2.data.clusters.map((c) => `${c.cityId}:${c.alumniCount}`)).toEqual(['de-be-berlin:305']);
+    expect(scanPage2.data.hasMore).toBe(true);
+    expect(scanPage2.data.nextCursor).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect((await adminDb.collection('mapDiscoveryCursors').doc(scanPage1.data.nextCursor!).get()).exists).toBe(false);
+
+    // Page 2 of cluster slice returns Chennai(5) and cleans up second cursor
+    const scanPage3 = await httpsCallable<
+      unknown,
+      {
+        clusters: Array<{ cityId?: string; alumniCount: number }>;
+        isComplete: boolean;
+        hasMore: boolean;
+        nextCursor: string | null;
+      }
+    >(stuClient.functions, 'getAlumniMapDiscovery')({
+      pageSize: 1,
+      cursor: scanPage2.data.nextCursor,
+    });
+    expect(scanPage3.data.isComplete).toBe(true);
+    expect(scanPage3.data.clusters.map((c) => `${c.cityId}:${c.alumniCount}`)).toEqual(['in-tn-chennai:5']);
+    expect(scanPage3.data.hasMore).toBe(false);
+    expect(scanPage3.data.nextCursor).toBeNull();
+    expect((await adminDb.collection('mapDiscoveryCursors').doc(scanPage2.data.nextCursor!).get()).exists).toBe(false);
+
+    // Retrying already-consumed/deleted cursor fails safely
+    await expectCallableErrorCode(
+      httpsCallable(stuClient.functions, 'getAlumniMapDiscovery')({
+        pageSize: 1,
+        cursor: scanPage1.data.nextCursor,
+      }),
+      ['invalid-argument']
+    );
+
+    // Clean up synthetic bulk docs before running roll-up & revocation assertions
+    const delBatch = adminDb.batch();
+    for (const bulkUid of bulkUids) {
+      delBatch.delete(adminDb.collection('userLocations').doc(bulkUid));
+    }
+    await delBatch.commit();
+
     // Move map-a5 from Chennai -> Bengaluru updates shards cleanly (Chennai=4, Bengaluru=2)
     await httpsCallable(aClients[4].functions, 'updateAlumniLocation')({
       countryCode: 'IN',

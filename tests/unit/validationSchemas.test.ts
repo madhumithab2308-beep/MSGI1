@@ -6,11 +6,11 @@ import {
   resetPasswordConfirmSchema,
   rosterCsvRecordSchema,
   studentRegistrationSchema,
-} from '../../src/services/validationSchemas';
+} from '../../shared/validation/validationSchemas';
 import {
   buildProfileSearchKeywords,
   extractSearchTokens,
-} from '../../src/utils/searchKeywords';
+} from '../../shared/utils/searchKeywords';
 
 describe('Phase 1 Zod Validation Schemas', () => {
   it('validates login credentials', () => {

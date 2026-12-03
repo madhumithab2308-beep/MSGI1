@@ -1073,6 +1073,29 @@ describe('Phase 2 Firestore Security Rules (Directory Queries, Connections, Ment
         approxLat: 12.3456,
       })
     );
+
+    // Server-only mapDiscoveryCursors strictly denied to all clients (anonymous, owner, student, admin)
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().collection('mapDiscoveryCursors').doc('opaque-token-1').set({
+        v: 1,
+        tokenId: 'opaque-token-1',
+        ownerUid: 'student-1',
+        fs: 'abc',
+      });
+    });
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+    await assertFails(unauthDb.collection('mapDiscoveryCursors').doc('opaque-token-1').get());
+    await assertFails(stuDb.collection('mapDiscoveryCursors').doc('opaque-token-1').get());
+    await assertFails(stuDb.collection('mapDiscoveryCursors').get());
+    await assertFails(alumDb.collection('mapDiscoveryCursors').doc('opaque-token-1').get());
+    await assertFails(adminDb.collection('mapDiscoveryCursors').doc('opaque-token-1').get());
+    await assertFails(
+      stuDb.collection('mapDiscoveryCursors').doc('opaque-token-1').set({ ownerUid: 'student-1' })
+    );
+    await assertFails(
+      stuDb.collection('mapDiscoveryCursors').doc('opaque-token-1').update({ ownerUid: 'student-2' })
+    );
+    await assertFails(stuDb.collection('mapDiscoveryCursors').doc('opaque-token-1').delete());
   });
 });
 

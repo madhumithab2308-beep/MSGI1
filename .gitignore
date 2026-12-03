@@ -10,3 +10,17 @@ firestore-debug.log
 functions/node_modules/
 functions/lib/
 coverage/
+
+# Generated backend build output
+backend/dist/
+
+# Android APK binaries
+*.apk
+
+# Android local build output and debug keystores
+mobile/android/app/build/
+**/debug.keystore
+
+# Firebase Admin / GCP service-account credential files
+*firebase-adminsdk*.json
+*service-account*.json

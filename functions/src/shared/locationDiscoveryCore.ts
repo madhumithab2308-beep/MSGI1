@@ -6,13 +6,16 @@ import {
   findCatalogCityById,
 } from './locationCatalog';
 import {
+  CompactCityTallyRow,
+  DiscoveryCursorStore,
   MAP_CURSOR_TTL_MS,
   MAP_CURSOR_VERSION,
   NormalizedMapFilterScope,
-  SignedMapCursorPayload,
+  OpaqueMapCursorRecord,
   computeDiscoveryFilterSignature,
-  signMapCursor,
-  verifyMapCursor,
+  generateOpaqueCursorToken,
+  validateOpaqueCursorTokenFormat,
+  validateServerCursorRecord,
 } from './mapCursor';
 
 export const DEFAULT_DISCOVERY_SCAN_BATCH_SIZE = 100;
@@ -250,30 +253,39 @@ export function filterCanonicalClusters(
   });
 }
 
-function hydrateTalliesFromCursor(
-  compactRows: ReadonlyArray<[string, number, number]>
+function hydrateTalliesFromServerRows(
+  rows: ReadonlyArray<CompactCityTallyRow>
 ): Map<string, CityAggregateTally> {
   const map = new Map<string, CityAggregateTally>();
-  for (const [cityId, alumniCount, mentorCount] of compactRows) {
-    const catalog = findCatalogCityById(cityId);
+  for (const row of rows) {
+    const catalog = findCatalogCityById(row.cityId);
     if (!catalog) continue;
-    map.set(cityId, { catalog, alumniCount, mentorCount });
+    map.set(row.cityId, {
+      catalog,
+      alumniCount: row.alumniCount,
+      mentorCount: row.mentorCount,
+    });
   }
   return map;
 }
 
-function serializeTalliesForCursor(
+function serializeTalliesForServerCursor(
   tallies: Map<string, CityAggregateTally>
-): Array<[string, number, number]> {
+): CompactCityTallyRow[] {
   return Array.from(tallies.entries())
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([cityId, val]) => [cityId, val.alumniCount, val.mentorCount]);
+    .map(([cityId, val]) => ({
+      cityId,
+      alumniCount: val.alumniCount,
+      mentorCount: val.mentorCount,
+    }));
 }
 
 export async function runPaginatedClusterDiscovery(params: {
+  callerUid: string;
   input: RawMapDiscoveryInput;
   scanPage: PaginatedLocationScanner;
-  hmacSecret: string;
+  cursorStore: DiscoveryCursorStore;
   batchSize?: number;
   maxScanPerCall?: number;
   nowMs?: number;
@@ -290,21 +302,40 @@ export async function runPaginatedClusterDiscovery(params: {
   const batchSize = Math.max(1, params.batchSize ?? DEFAULT_DISCOVERY_SCAN_BATCH_SIZE);
   const maxScanPerCall = Math.max(batchSize, params.maxScanPerCall ?? DEFAULT_MAX_DISCOVERY_SCAN_PER_CALL);
 
-  let decodedCursor: SignedMapCursorPayload | null = null;
+  let consumedTokenId: string | null = null;
+  let serverCursor: OpaqueMapCursorRecord | null = null;
+
   if (params.input.cursor) {
-    decodedCursor = verifyMapCursor(params.input.cursor, filterSig, params.hmacSecret, nowMs);
+    const tokenId = validateOpaqueCursorTokenFormat(params.input.cursor);
+    const loaded = await params.cursorStore.get(tokenId);
+    try {
+      serverCursor = validateServerCursorRecord({
+        record: loaded,
+        tokenId,
+        callerUid: params.callerUid,
+        expectedFilterSignature: filterSig,
+        expectedPageSize: scope.pageSize,
+        nowMs,
+      });
+    } catch (err) {
+      if (loaded && loaded.ownerUid === params.callerUid && nowMs > loaded.expiresAtMs) {
+        await params.cursorStore.delete(tokenId).catch(() => undefined);
+      }
+      throw err;
+    }
+    consumedTokenId = tokenId;
   }
 
-  const cityTallies = decodedCursor
-    ? hydrateTalliesFromCursor(decodedCursor.cc)
+  const cityTallies = serverCursor
+    ? hydrateTalliesFromServerRows(serverCursor.cc)
     : new Map<string, CityAggregateTally>();
 
   let lastCursorPoint: { displayName: string; uid: string } | null =
-    decodedCursor && !decodedCursor.eof
-      ? { displayName: decodedCursor.ld, uid: decodedCursor.lu }
+    serverCursor && !serverCursor.eof
+      ? { displayName: serverCursor.ld, uid: serverCursor.lu }
       : null;
 
-  let scanReachedEof = Boolean(decodedCursor?.eof);
+  let scanReachedEof = Boolean(serverCursor?.eof);
   let docsScannedThisCall = 0;
 
   while (!scanReachedEof && docsScannedThisCall < maxScanPerCall) {
@@ -343,26 +374,32 @@ export async function runPaginatedClusterDiscovery(params: {
     if (!hasMoreAfterBatch) {
       scanReachedEof = true;
     } else if (docsScannedThisCall >= maxScanPerCall && lastCursorPoint) {
-      const nextCursor = signMapCursor(
-        {
-          v: MAP_CURSOR_VERSION,
-          fs: filterSig,
-          ld: lastCursorPoint.displayName,
-          lu: lastCursorPoint.uid,
-          cc: serializeTalliesForCursor(cityTallies),
-          eof: false,
-          co: 0,
-          exp: nowMs + MAP_CURSOR_TTL_MS,
-        },
-        params.hmacSecret
-      );
+      const nextToken = generateOpaqueCursorToken();
+      await params.cursorStore.save({
+        v: MAP_CURSOR_VERSION,
+        tokenId: nextToken,
+        ownerUid: params.callerUid,
+        fs: filterSig,
+        pageSize: scope.pageSize,
+        ld: lastCursorPoint.displayName,
+        lu: lastCursorPoint.uid,
+        cc: serializeTalliesForServerCursor(cityTallies),
+        eof: false,
+        co: 0,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + MAP_CURSOR_TTL_MS,
+      });
 
-      // Never disclose partial clusters or suppressed counts while population scan is incomplete
+      if (consumedTokenId) {
+        await params.cursorStore.delete(consumedTokenId).catch(() => undefined);
+      }
+
+      // Never disclose partial clusters or internal state while population scan is incomplete
       return {
         clusters: [],
         isComplete: false,
         hasMore: true,
-        nextCursor,
+        nextCursor: nextToken,
         anonymityThreshold: MAP_ANONYMITY_THRESHOLD,
       };
     }
@@ -371,7 +408,7 @@ export async function runPaginatedClusterDiscovery(params: {
   const canonical = computeCanonicalClusters(cityTallies, MAP_ANONYMITY_THRESHOLD);
   const scoped = filterCanonicalClusters(canonical, scope);
 
-  const offset = decodedCursor?.eof ? decodedCursor.co : 0;
+  const offset = serverCursor?.eof ? serverCursor.co : 0;
   if (offset > scoped.length) {
     throw new HttpsError('invalid-argument', 'Pagination cursor offset is out of range.');
   }
@@ -380,21 +417,30 @@ export async function runPaginatedClusterDiscovery(params: {
   const nextOffset = offset + pageClusters.length;
   const hasMoreClusters = nextOffset < scoped.length;
 
-  const nextCursor = hasMoreClusters
-    ? signMapCursor(
-        {
-          v: MAP_CURSOR_VERSION,
-          fs: filterSig,
-          ld: '',
-          lu: '',
-          cc: serializeTalliesForCursor(cityTallies),
-          eof: true,
-          co: nextOffset,
-          exp: nowMs + MAP_CURSOR_TTL_MS,
-        },
-        params.hmacSecret
-      )
-    : null;
+  let nextCursor: string | null = null;
+  if (hasMoreClusters) {
+    const nextToken = generateOpaqueCursorToken();
+    await params.cursorStore.save({
+      v: MAP_CURSOR_VERSION,
+      tokenId: nextToken,
+      ownerUid: params.callerUid,
+      fs: filterSig,
+      pageSize: scope.pageSize,
+      ld: '',
+      lu: '',
+      cc: serializeTalliesForServerCursor(cityTallies),
+      eof: true,
+      co: nextOffset,
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + MAP_CURSOR_TTL_MS,
+    });
+    nextCursor = nextToken;
+  }
+
+  // Delete consumed cursor only after replacement cursor / final result succeeds safely
+  if (consumedTokenId) {
+    await params.cursorStore.delete(consumedTokenId).catch(() => undefined);
+  }
 
   return {
     clusters: pageClusters,

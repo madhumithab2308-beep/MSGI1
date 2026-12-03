@@ -69,8 +69,6 @@ if (mode === 'rules') {
     env.INITIAL_ADMIN_BOOTSTRAP_SECRET || 'msgi-emulator-bootstrap-secret-2026';
   env.ROSTER_HASH_PEPPER =
     env.ROSTER_HASH_PEPPER || 'msgi-emulator-roster-pepper-2026-strong';
-  env.MAP_CURSOR_HMAC_SECRET =
-    env.MAP_CURSOR_HMAC_SECRET || 'msgi-emulator-cursor-hmac-secret-2026';
   firebaseArgs = [
     'emulators:exec',
     '--project',
@@ -89,7 +87,6 @@ if (mode === 'rules') {
   }
   delete env.INITIAL_ADMIN_BOOTSTRAP_SECRET;
   delete env.ROSTER_HASH_PEPPER;
-  delete env.MAP_CURSOR_HMAC_SECRET;
   firebaseArgs = [
     'emulators:exec',
     '--project',

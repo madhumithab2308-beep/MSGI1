@@ -29,7 +29,14 @@ export type RateLimitedAction =
   | 'updateAlumniLocation'
   | 'disableAlumniLocationSharing'
   | 'getAlumniMapDiscovery'
-  | 'reconcileGeoChapterSummaries';
+  | 'reconcileGeoChapterSummaries'
+  | 'createCareerJob'
+  | 'updateCareerJob'
+  | 'submitCareerApplication'
+  | 'withdrawCareerApplication'
+  | 'updateCareerApplicationStatus'
+  | 'getCareerApplicationResumeAccess'
+  | 'moderateCareerJob';
 
 export const RATE_LIMIT_CONFIGS: Record<RateLimitedAction, RateLimitConfig> = {
   submitInstitutionalVerification: {
@@ -130,6 +137,41 @@ export const RATE_LIMIT_CONFIGS: Record<RateLimitedAction, RateLimitConfig> = {
   reconcileGeoChapterSummaries: {
     maxAttempts: 10,
     windowMs: 10 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  createCareerJob: {
+    maxAttempts: 15,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 10 * 60 * 1000,
+  },
+  updateCareerJob: {
+    maxAttempts: 40,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  submitCareerApplication: {
+    maxAttempts: 20,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 10 * 60 * 1000,
+  },
+  withdrawCareerApplication: {
+    maxAttempts: 30,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  updateCareerApplicationStatus: {
+    maxAttempts: 60,
+    windowMs: 15 * 60 * 1000,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  getCareerApplicationResumeAccess: {
+    maxAttempts: 60,
+    windowMs: 5 * 60 * 1000,
+    cooldownMs: 2 * 60 * 1000,
+  },
+  moderateCareerJob: {
+    maxAttempts: 40,
+    windowMs: 5 * 60 * 1000,
     cooldownMs: 5 * 60 * 1000,
   },
 };
